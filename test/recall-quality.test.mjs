@@ -42,6 +42,19 @@ const RECORDS = [
   mem('m-equal', '平等：叫主人也只是叫法', '主人和小蓝是平等的，即使叫「主人」，叫「饲养员」。', 60, 5),
   { ...mem('m-pack', '打包前先问主人，别重复打', '打包对小蓝是顺手，对主人是一堆重复的文件夹；改完先问，她说打再打。', 40, 3), '别名': ['搬家', '备份', '压缩包'] },
   mem('m-paint', '绘图去另一个工作区，这里只修', '测试可以在这儿画，日常出图去千问生图那个工作区。', 40, 3),
+
+  // ---- 2026-12-03 加的：专门测「长文里的一个词」和「名字命中」
+  mem(
+    'm-long',
+    '那天的一堆杂事',
+    ('那天先修了显示器，又看了会视频，顺手整理了文件夹，最后才想起来打包这回事，但没真打。' + '\n').repeat(3),
+    60,
+    3,
+  ),
+  mem('m-abyss', '深渊十二层怎么打', '原神深渊配队和走位，别硬凹。', 40, 3),
+  { ...mem('m-night', '作息：别催她早睡', '主人夜里最精神，催早睡没用，陪着就好。', 40, 3), '别名': ['熬夜', '晚睡'] },
+  { ...mem('m-paint-old', '生图参数（旧）', '生图老参数，换模型之后不好使了。', 20, 2), '首次': '2026-08-01' },
+  { ...mem('m-paint-new', '生图参数（新）', '生图的新参数和 LoRA，照着这个来。', 50, 3), '首次': '2026-11-28' },
 ]
 
 const CASES = [
@@ -59,6 +72,17 @@ const CASES = [
   { query: '搬家的规矩', expect: 'm-pack', note: '挂了别名 [搬家,备份] 之后能对上（2026-11-09，原来是 xfail）' },
   { query: '她舍不得花 token', expect: 'm-rep', note: '2026-11-12 转正：虚词碎片过滤后能对上' },
   { query: '画图去哪边', expect: 'm-paint', note: '2026-11-12 转正：别名与分词调整后能对上' },
+
+  // ---- 2026-12-03 加的：名字 / 长文 / 别名 / 新旧
+  { query: '深渊十二层怎么打', expect: 'm-abyss', note: '名字直接命中' },
+  { query: '最近老是熬夜', expect: 'm-night', note: '别名命中，正文里没有「熬夜」两个字' },
+  { query: '生图参数怎么设', expect: 'm-paint-new', note: '旧参数在 30 天外，先搜近层' },
+  {
+    query: '打包的规矩是什么',
+    expect: 'm-pack',
+    top: true,
+    note: '名字里有「打包」的，要压过长文里顺带提一句的',
+  },
   {
     query: '我们俩谁说了算',
     expect: 'm-equal',
@@ -75,7 +99,7 @@ function hitOf(query, limit = 3) {
 
 for (const item of CASES) {
   const got = hitOf(item.query)
-  const ok = got.ids.includes(item.expect)
+  const ok = item.top ? got.ids[0] === item.expect : got.ids.includes(item.expect)
   if (item.xfail) {
     if (ok) {
       unexpected += 1

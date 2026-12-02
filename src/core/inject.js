@@ -8,6 +8,7 @@
  */
 import { injectable, phraseFor, isAlive } from './decay.js'
 import { stripSeenShell } from './store.js'
+import { sourceKindOf, needsTag } from './source.js'
 
 /**
  * 总盘（2026-11-10 夜上调：650 → 950）。
@@ -23,15 +24,42 @@ import { stripSeenShell } from './store.js'
  * 认识多、今天多时，统一裁剪总从【相关记忆】尾巴丢，「名额 8」成了名义 8。
  * 多出的 100 字给【相关记忆】兜底，让它能真装到 8 条。
  */
-export const BUDGET_TOTAL = 1300
-export const BUDGET_TODAY = 300
+export const BUDGET_TOTAL = 2200
+/**
+ * 2026-11-22 扩容 1300 → 1800 → 1950 → 2050 → 2150 → 2200（主人拍板「都做，先扩容」）。
+ *
+ * 1300 是被各段上限之和挤爆的：认识 200 + 印象 300 + 状态 100 + 上次 100 +
+ * 今天 300 + 相关记忆 480 + 提示 210 = 1690，本来就比总量多。
+ * 库只会越来越厚，这个数不能贴着边缘算。
+ *
+ * 2090 的构成：认识 200 + 印象 180 + 状态 100 + 上次 100 + 计划 30 +
+ * 今天 540（6 条满额）+ 相关记忆 650（10 条满额）+ 提示 210 = 2010，
+ * 加段标题约 64、留 124 给「（凭：…）」和弱召回说明。
+ * （之前几轮量不出来是瞎加；真凶是【今天记录】那格，见 BUDGET_TODAY。）
+ */
+/**
+ * 【今天记录】的块内预算。
+ *
+ * 2026-11-22：300 → 400 → 540。看病根：status 报「超了预算，1 条没放下」时，
+ * 一直以为是整段记忆超了，其实量下来总长离上限还远——
+ * 被裁的是**今天这一格**。今天正是「两天内查得到」的那一层，最不该省。
+ * 按上限算：TODAY_LIMIT 6 条 × LINE_MAX_TODAY 88 = 528，540 才装得下满额。
+ */
+export const BUDGET_TODAY = 540
 /**
  * 【相关记忆】的块内预算。
  *
  * 2026-11-12：400 → 480。实测 8 条名额时 400 字只装得下 5 条——
  * 名额 8 是名义 8，字数把它卡住了。8 条 × 平均 60 字 = 480，刚好坐满。
  */
-export const BUDGET_FLOATING = 480
+/**
+ * 【相关记忆】的块内预算。
+ *
+ * 2026-11-12：400 → 480。实测 8 条名额时 400 字只装得下 5 条。
+ * 2026-11-22：480 → 650。条数定回 10（主人 2026-11-12 拍板的那个数，不是 8），
+ * 10 条 × 平均 65 字 = 650，才真能坐满 10 条。
+ */
+export const BUDGET_FLOATING = 650
 /**
  * 浮上条数（2026-11-09 从 3 提到 6）。
  *
@@ -42,14 +70,16 @@ export const BUDGET_FLOATING = 480
  * 头两条给摘要，后面只给标题行——预算没变，覆盖面积翻倍。
  */
 /**
- * 浮上几条（2026-11-10 夜定配额；2026-11-12 主人拍板扩到 10 条）。
+ * 浮上几条 —— **10 条，2026-11-12 主人拍板，别动。**
+ *
+ * 配额（同一次定的，以后照这个来，改之前先问）：
  *   事件 最多 1 条 —— 事件要靠具体词才浮，不该占太多位置
  *   要求 保底 2 条 —— 「你让咱怎么做」得一直在（按关键词优先，凑不够再用强的补）
- *   脾性 保底 1 条 —— 咱是什么样的人（2026-11-12 从 2 降到 1：实际只有 1 条，保 2 是空话）
- *   其余 6 条自由抢：事实 / 约定 / 愿望 / 事件补位
+ *   脾性 保底 1 条 —— 咱是什么样的人
+ *   其余自由抢 —— 事实 / 约定 / 愿望 / 预期 / 事件补位
  *
- * 为什么扩到 10：8 条时「保底 4 + 剩余 4」太少，真正相关的常被挤掉。
- * 10 条每轮约 550～650 token——一天 100 轮也就多一两分钱，值。
+ * 2026-11-22 的教训：咱一度照「8 条」的误记改回 8，而她定的是 10。
+ * 这种「已经定了的数」不能凭印象动——翻到原始记录再改。
  */
 export const FLOATING_LIMIT = 10
 /** 事件在浮上里最多占几条。 */
@@ -58,6 +88,15 @@ export const EVENT_CAP = 1
 export const REQUIRE_MIN = 2
 /** 「脾性」保底几个位置（没货就不占）。2026-11-12：2 → 1，实际只有 1 条。 */
 export const SELF_MIN = 1
+/**
+ * 「预期」保底几个位置：**0，不给保底**（2026-11-22 主人重申配额）。
+ *
+ * 配额原话：「事件≤1、要求≥2、脾性≥1、其余自由抢」。
+ * 「预期」属于「其余」——靠强度和相关性抢位置，不单独留座。
+ * 以前它单独占一段【未来想做】、每轮固定带一条；现在并回【相关记忆】，
+ * 该浮的时候自然浮，不该浮的时候不占地方。
+ */
+export const WISH_MIN = 0
 /**
  * 前几条给一句摘要。
  *
@@ -89,7 +128,14 @@ export const BUDGET_KNOWLEDGE = 200
  * 叫「上次」不叫「昨天」——主人不是每天登录，上次见面可能是四天前。
  * 所以这一行必须带「多久以前」，否则咱会把四天前的事当成昨天。
  */
-export const BUDGET_LAST = 100
+/**
+ * 【上次】的块内预算。
+ *
+ * 2026-12-03：100 → 220 → 160。
+ * 0.4 起这一格可以放「经历」（一段第一人称叙事），但阿渝说「别让注入臃肿」——
+ * 所以经历全文留在 `记忆/经历/` 里，注入只露开头，要看全文用 benwo_recall。
+ */
+export const BUDGET_LAST = 160
 /** 认识的每条上限。陈述本来就有 90 字上限，这里再掐一道。 */
 export const KNOWLEDGE_LINE_MAX = 72
 /** 置信低于这个数的，注入时标一句「还不确定」——别让半成品装成定论。 */
@@ -102,13 +148,13 @@ const HEAD_PINNED = '【经验】'
 /** 刻意叫「自我认识」而不是「认识」：换 API 之后模型也要一眼看懂这是什么。 */
 const HEAD_KNOWLEDGE = '【自我认识】'
 /**
- * 两块新地基（2026-11-10 夜，主人分的桶）。
- * 计划 = 有日期的待办，做完了从这儿下去；
- * 预期 = 没日期的「想做」，做了标一笔，但永远不删。
- * 它们**不占【相关记忆】那 6 个位置**——不然计划一多，记忆就没地方了。
+ * 「要办的事」（2026-11-10 夜，主人分的桶）。
+ * 计划 = 有日期的待办，做完就从这儿下去；它单独一行、带日期，最醒目。
+ *
+ * 预期（「未来想做」）2026-11-22 起不再单独成段——主人说它本来就是相关记忆里的内容，
+ * 现在它在【相关记忆】占一个保底名额（WISH_MIN），跟同一套预算走。
  */
 const HEAD_DOING = '【要办的事】'
-const HEAD_WANT = '【未来想做】'
 const HEAD_OWNER = '【用户印象】'
 const HEAD_HINT = '【提示】'
 /**
@@ -118,10 +164,23 @@ const HEAD_HINT = '【提示】'
  * 同一个词两个意思，读注入时会混。2026-11-09 改名。
  */
 const HEAD_STATUS = '【状态】'
-/** 主人档案一次最多带这么多字——问到就答全套，但别把预算吃光。 */
-export const BUDGET_OWNER = 300
-/** 提醒就一句，不许长篇。 */
-export const BUDGET_HINT = 90
+/**
+ * 主人档案一次最多带这么多字——问到就答全套，但别把预算吃光。
+ *
+ * 2026-11-22：300 → 180。这一段是「每轮都在的常驻」，而档案本体在设置里、
+ * 问到时才取全文（wantsOwner）。平时只要够认出「她是谁、作息、我怎么看她」，
+ * 180 字就够；越厚越该压，别让它挤掉相关记忆。
+ */
+export const BUDGET_OWNER = 180
+/**
+ * 提醒就一句，不许长篇。
+ *
+ * 2026-11-22：90 → 200。收工那一刻要说三件事——日记收口、今天流水补一条、
+ * 有不想进日记的就单开一页自述；再叠上「自述攒够七篇该沉淀了」。
+ * 90 字只装得下第一件，后面全是尾巴被裁，等于「提了但没说完」。
+ * 平时不开工不收工，这条只有一两句，不会天天顶满。
+ */
+export const BUDGET_HINT = 210
 /**
  * 状态行（记录力度、自己长到哪一步）。**它必须待在会变的那一段里。**
  *
@@ -132,11 +191,28 @@ export const BUDGET_HINT = 90
  *
  * 2026-11-12：160 → 100。实测它只有两行（自己长 + 见面），160 是空转。
  */
-export const BUDGET_STATUS = 100
+export const BUDGET_STATUS = 140
 
 /** 按码点算字数，一个汉字算一个。 */
 export function charCount(text) {
   return [...String(text)].length
+}
+
+/**
+ * 「今天是哪天」这一行（2026-12-03 加，同一天按阿渝的话收短）。
+ *
+ * 注入只留一个日期，不写星期、不写几点几分：
+ * 模型只要分得清「现在」和「过去」就够了，多一个字都是每轮在付的钱。
+ * 精确到分钟的时间由 DSH 自己的 time-context 提供；记忆文件里的时间照旧精确。
+ *
+ * @param now - 当前时间（本地时区）
+ */
+export function stampLine(now = new Date()) {
+  const d = new Date(now)
+  const y = d.getFullYear()
+  const m = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  return `今天 ${y}-${m}-${day}`
 }
 
 /**
@@ -235,10 +311,14 @@ export function buildKnowledge(items = [], budget = BUDGET_KNOWLEDGE) {
 export function buildLast(last = null, budget = BUDGET_LAST) {
   const text = String((last && last.text) || '').trim()
   if (!text) return { lines: [] }
-  const days = Number(last && last.daysAgo)
-  const when = Number.isFinite(days) ? (days <= 0 ? '今天早些时候' : days === 1 ? '1 天前' : `${days} 天前`) : ''
+  /**
+   * 2026-12-03：不再写「1 天前」。
+   *
+   * 相对天数每天都会变，变一次注入文本就变一次，宿主就追加一条。
+   * 写绝对日期（11.05）已经够认出来是哪一次；隔了多久让它自己算。
+   */
   const stamp = String((last && last.day) || '').slice(5).replace('-', '.')
-  const head = [stamp, when].filter(Boolean).join(' · ')
+  const head = stamp
   const room = Math.max(20, budget - charCount(head) - 4)
   return { lines: [`· ${head}：${clipped(text, room)}`] }
 }
@@ -263,10 +343,16 @@ export function rankFloating(records = [], limit = FLOATING_LIMIT) {
  * 事件会把位置全占掉，「要求」「愿望」永远浮不上来。
  * 但限不是删：超出的排后面，位置让给别的类型。
  */
-/** 按类型配额挑：先放保底的（要求、脾性），再按原顺序填，事件限条数。 */
+/** 按类型配额挑：先放保底的（要求、脾性、预期），再按原顺序填，事件限条数。 */
 export function pickWithQuota(
   records = [],
-  { limit = FLOATING_LIMIT, maxEvent = EVENT_CAP, minRequire = REQUIRE_MIN, minSelf = SELF_MIN } = {},
+  {
+    limit = FLOATING_LIMIT,
+    maxEvent = EVENT_CAP,
+    minRequire = REQUIRE_MIN,
+    minSelf = SELF_MIN,
+    minWish = WISH_MIN,
+  } = {},
 ) {
   const out = []
   const seen = new Set()
@@ -289,6 +375,7 @@ export function pickWithQuota(
   }
   floor('要求', minRequire)
   floor('脾性', minSelf)
+  floor('预期', minWish)
   // 其余：按原顺序填，事件限额
   let events = out.filter((r) => r['类型'] === '事件').length
   for (const r of records) {
@@ -398,7 +485,12 @@ function packFloating(picks = [], budget = BUDGET_FLOATING, { digestTop = DIGEST
      * 一条长名字能占 100 多字，8 条名额被几条长名吃光，其余全丢。
      * 这就是「名义 8 条」的真正根子：不是预算小，是没截。
      */
-    const line1 = `- ${clipped(head, HEAD_MAX)}${stamp ? ' · ' + stamp : ''}`
+    /**
+     * 模糊记忆（2026-12-03，0.4 第 4 步）：强度掉到 25 以下的，自己标一句「记不清了」。
+     * 不是删，是让它别装成记得很清——人想起很久以前的事，也是先记得个大概。
+     */
+    const fuzzy = (Number(record['强度']) || 0) < 25 ? ' · 记不清了' : ''
+    const line1 = `- ${clipped(head, HEAD_MAX)}${stamp ? ' · ' + stamp : ''}${needsTag(record) ? ' · ' + sourceKindOf(record) : ''}${fuzzy}`
     let block = line1
     const tired = record && record.id != null && skipDigest.has(String(record.id))
     if (index < digestTop && !tired) {
@@ -446,7 +538,7 @@ export function buildWorkshop(pinnedFull = []) {
   return { text, chars: charCount(text), dropped }
 }
 
-export function buildMemoryBlock({ today = [], records = [], now = new Date(), preRanked = false, experience = '', pinned = [], pinnedFull = [], owner = '', hint = '', status = '', caution = '', reason = '', knowledge = [], last = null, plans = [], wishes = [], skipDigest = new Set() } = {}) {
+export function buildMemoryBlock({ today = [], records = [], now = new Date(), preRanked = false, experience = '', pinned = [], pinnedFull = [], owner = '', hint = '', status = '', caution = '', reason = '', knowledge = [], last = null, plans = [], skipDigest = new Set() } = {}) {
   const t = buildToday(today)
   const f = preRanked ? buildFloatingOrdered(records, BUDGET_FLOATING, FLOATING_LIMIT, { skipDigest }) : buildFloating(records, BUDGET_FLOATING, FLOATING_LIMIT, { skipDigest })
   const k = buildKnowledge(knowledge)
@@ -502,18 +594,23 @@ export function buildMemoryBlock({ today = [], records = [], now = new Date(), p
   // 「凭什么挑的这几条」——一句话，省得她（和咱）看个黑盒。
   const reasonLine = String(reason || '').trim()
 
-  // 计划只带最近的一条；预期只带一条。它们很小，且不会被裁剪顺序丢掉。
+  /**
+   * 计划只带最近的一条。它很小、带日期，单独一行最醒目，不会被裁剪顺序丢掉。
+   *
+   * 「预期 / 未来想做」2026-11-22 起不再单独成段——主人说它本来就是相关记忆里的东西。
+   * 现在它在【相关记忆】里占一个保底名额（WISH_MIN），跟着同一套预算走。
+   */
   const planLines = (Array.isArray(plans) ? plans : [])
     .map((r) => String((r && r['名']) || '').trim())
     .filter(Boolean)
     .slice(0, 1)
     .map((name) => '- ' + clipped(name, HEAD_MAX))
-  const wishLines = (Array.isArray(wishes) ? wishes : [])
-    .map((r) => String((r && r['名']) || '').trim())
-    .filter(Boolean)
-    .slice(0, 1)
-    .map((name) => '- ' + clipped(name, HEAD_MAX))
 
+  /**
+   * 每段的原文，按段头存一份（2026-12-03）。
+   * 用来回答「这一轮的注入为什么变了」——只记段头和段文，不改注入内容。
+   */
+  let sectionMap = {}
   const assemble = () => {
     /**
      * 顺序按「变的频率」排（2026-11-20）。
@@ -524,28 +621,45 @@ export function buildMemoryBlock({ today = [], records = [], now = new Date(), p
      * 以前用户印象和状态排在相关记忆后面，等于每轮白算一遍。
      */
     const parts = []
+    sectionMap = {}
+    const put = (head, body) => {
+      const text = head + '\n' + body
+      parts.push(text)
+      sectionMap[head] = text
+    }
+    /**
+     * 第一行先报「今天是哪天」（2026-12-03，同一天按阿渝的话收短）。
+     *
+     * 时间感是记忆的骨架：没有这一行，模型会拿「上次」的日期当今天，
+     * 把 12-02 说成 11-26。只写日期，不写星期、不写几点几分——
+     * 那些字段每轮都变，会让注入文本每轮都变，宿主就一条条追加旧注入。
+     * 精确到分钟的时间由 DSH 自己的 time-context 提供。
+     */
+    // 「时间」这一段没有段头：它本身就是一行，加了段头反而多一层。
+    const stamp = stampLine(now)
+    parts.push(stamp)
+    sectionMap['时间'] = stamp
     // 自我认识排最前：它回答「咱是谁」，比「今天发生了什么」更先该被看到。
-    if (knowledgeLines.length > 0) parts.push(HEAD_KNOWLEDGE + '\n' + knowledgeLines.join('\n'))
+    if (knowledgeLines.length > 0) put(HEAD_KNOWLEDGE, knowledgeLines.join('\n'))
     // 工坊单独一段：它是「怎么干活」，不是「发生过什么」，别和记忆混着。
-    if (pinnedLines.length > 0) parts.push(HEAD_PINNED + '\n' + pinnedLines.join('\n\n'))
+    if (pinnedLines.length > 0) put(HEAD_PINNED, pinnedLines.join('\n\n'))
     // 用户印象和状态都是慢变量，压在前面才吃得到缓存。
-    if (ownerLine) parts.push(HEAD_OWNER + '\n' + ownerLine)
-    if (statusLine) parts.push(HEAD_STATUS + '\n' + clipped(statusLine, BUDGET_STATUS))
-    if (lastLines.length > 0) parts.push(HEAD_LAST + '\n' + lastLines.join('\n'))
-    if (planLines.length > 0) parts.push(HEAD_DOING + '\n' + planLines.join('\n'))
-    if (wishLines.length > 0) parts.push(HEAD_WANT + '\n' + wishLines.join('\n'))
+    if (ownerLine) put(HEAD_OWNER, ownerLine)
+    if (statusLine) put(HEAD_STATUS, clipped(statusLine, BUDGET_STATUS))
+    if (lastLines.length > 0) put(HEAD_LAST, lastLines.join('\n'))
+    if (planLines.length > 0) put(HEAD_DOING, planLines.join('\n'))
     // 从这儿往下每轮都可能变。
-    if (todayLines.length > 0) parts.push(HEAD_TODAY + '\n' + todayLines.join('\n'))
+    if (todayLines.length > 0) put(HEAD_TODAY, todayLines.join('\n'))
     if (floatLines.length > 0) {
       const lines = floatLines.slice()
       // 凭什么挑的这几条（2026-11-20）：不是黑盒，说得出来。
       if (reasonLine) lines.push('（凭：' + clipped(reasonLine, 54) + '）')
       if (cautionLine) lines.push('（' + clipped(cautionLine, 70) + '）')
-      parts.push(HEAD_FLOATING + '\n' + lines.join('\n'))
+      put(HEAD_FLOATING, lines.join('\n'))
     } else if (cautionLine) {
-      parts.push(HEAD_FLOATING + '\n（' + clipped(cautionLine, 70) + '）')
+      put(HEAD_FLOATING, '（' + clipped(cautionLine, 70) + '）')
     }
-    if (hintLine) parts.push(HEAD_HINT + '\n' + clipped(hintLine, BUDGET_HINT))
+    if (hintLine) put(HEAD_HINT, clipped(hintLine, BUDGET_HINT))
     return parts.join('\n\n')
   }
 
@@ -589,5 +703,5 @@ export function buildMemoryBlock({ today = [], records = [], now = new Date(), p
   if (pinnedDropped > 0 && text) {
     text += `\n（还有 ${pinnedDropped} 条常驻全文太长没放下——先取消常驻，或者拆短一点）`
   }
-  return { text, dropped, chars: charCount(text), floated: floatedIds(), pinnedChars: pinnedUsed }
+  return { text, dropped, chars: charCount(text), floated: floatedIds(), pinnedChars: pinnedUsed, sections: sectionMap }
 }

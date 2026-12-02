@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { sourceKindOf } from '../src/core/source.js'
 import {
   charCount,
   buildToday,
@@ -48,9 +49,10 @@ check('今天按预算装，不再卡六行', () => {
   assert.ok(out.lines.length >= 8, '短条目该装得下更多，实际 ' + out.lines.length)
 })
 check('今天超预算时先丢低重要的', () => {
-  const rows = Array.from({ length: 6 }, (_, i) => ({
+  // 每条先被截到 LINE_MAX_TODAY（88 字），所以要 8 条才真超过 BUDGET_TODAY（540）。
+  const rows = Array.from({ length: 8 }, (_, i) => ({
     hhmm: `0${i + 1}:00`,
-    text: '看见了什么：' + '一'.repeat(60),
+    text: '看见了什么：' + '一'.repeat(120),
     importance: i === 0 ? 5 : 1,
     _t: i,
   }))
@@ -119,9 +121,10 @@ check('丢了要明写还有几条没放下', () => {
   const out = buildMemoryBlock({ today, records })
   if (out.dropped > 0) assert.ok(out.text.includes('没放下'), out.text)
 })
-check('没有今天也没有旧的，就是空字符串', () => {
+check('没有今天也没有旧的：只剩「今天是哪天」这一行', () => {
   const out = buildMemoryBlock({ today: [], records: [] })
-  assert.equal(out.text, '')
+  assert.match(out.text, /^今天 \d{4}-\d{2}-\d{2}/, '时间锚必须一直在：' + out.text)
+  assert.ok(!out.text.includes('【'), '没东西的时候不该硬凑段')
   assert.equal(out.dropped, 0)
 })
 check('空的时候不硬凑', () => {
@@ -182,10 +185,33 @@ check('工坊单独一段，不和记忆混在一起', () => {
     preRanked: true,
     pinnedFull: [{ name: '某条技能', body: '工坊正文在这儿。' }],
   })
-  assert.ok(out.text.startsWith('【经验】'), out.text.slice(0, 20))
+  // 2026-12-03 起第一行是「现在：日期（周X）」，工坊段仍排在各记忆段之前。
+  assert.match(out.text.split('\n')[0], /^今天 \d{4}-\d{2}-\d{2}/, out.text.slice(0, 20))
+  assert.ok(out.text.includes('【经验】'), '工坊段不见了')
   const cut = out.text.indexOf('【相关记忆】')
   const pinnedPart = cut === -1 ? out.text : out.text.slice(0, cut)
+  assert.ok(out.text.indexOf('【经验】') < (cut === -1 ? out.text.length : cut), '工坊段该排在相关记忆前面')
   assert.ok(pinnedPart.includes('工坊正文在这儿'), '正文该在工坊段里')
+})
+
+
+check('来源标签：QQ 群里听来的标「转述」，当面说的不标', () => {
+  const fromGroup = { 名: '群里的转述', 类型: '事实', 来源: ['QQ群'], 强度: 50, 重要度: 3, 状态: '', body: '听说。\n\n为什么值得记：测试。' }
+  const fromOwner = { 名: '当面说的', 类型: '事实', 来源: ['桌面端'], 强度: 50, 重要度: 3, 状态: '', body: '亲眼见。\n\n为什么值得记：测试。' }
+  assert.equal(sourceKindOf(fromGroup), '转述')
+  assert.equal(sourceKindOf(fromOwner), '亲见')
+  const block = buildMemoryBlock({ records: [fromGroup, fromOwner], preRanked: true })
+  assert.ok(block.text.includes('· 转述'), '群里的那条要标出来：' + block.text)
+  assert.ok(!block.text.includes('· 亲见'), '亲眼见的不需要标，省字')
+})
+
+
+check('模糊记忆：强度很低的会自己标「记不清了」', () => {
+  const old = { id: 'f1', 名: '很久以前的小事', 类型: '事件', 来源: ['桌面端'], 强度: 10, 重要度: 3, 状态: '', body: '一件小事。\n\n为什么值得记：测试。' }
+  const fresh = { id: 'f2', 名: '最近的事', 类型: '事件', 来源: ['桌面端'], 强度: 60, 重要度: 3, 状态: '', body: '最近。\n\n为什么值得记：测试。' }
+  const out = buildMemoryBlock({ records: [old, fresh], preRanked: true })
+  assert.ok(out.text.includes('记不清了'), '低强度的该标出来：' + out.text)
+  assert.ok(!/最近的事[^\n]*记不清/.test(out.text), '新的不该被标')
 })
 
 console.log(`\n注入测试：${passed} 通过，${failed} 失败`)

@@ -1,13 +1,14 @@
 /**
- * 注入配额与两块新地基（2026-11-10 夜，主人定的分配）。
+ * 注入配额（2026-11-12 主人拍板，2026-11-22 重申）。
  *
- * 【相关记忆】共 8 条，怎么分：
+ * 【相关记忆】共 10 条，怎么分：
  *   事件   最多 1 条  —— 事件要靠具体词才浮，不该占太多位置
  *   要求   保底 2 条  —— 「你让咱怎么做」得一直在
- *   自己   保底 2 条  —— 咱是什么样的人（有货才给，不硬凑）
- *   其余   3 条自由抢 —— 事实 / 约定 / 愿望
+ *   自己   保底 1 条  —— 咱是什么样的人（有货才给，不硬凑）
+ *   预期   不保底    —— 「其余自由抢」，靠强度和相关性
+ *   其余   自由抢    —— 事实 / 约定 / 愿望
  *
- * 锁这三件事，以及【要办的事】【未来想做】不占这 8 个位置。
+ * 锁三件事：条数、保底、以及【要办的事】单独一段。
  */
 import assert from 'node:assert/strict'
 import {
@@ -18,6 +19,7 @@ import {
   EVENT_CAP,
   REQUIRE_MIN,
   SELF_MIN,
+  WISH_MIN,
   FLOATING_LIMIT,
 } from '../src/core/inject.js'
 
@@ -44,11 +46,12 @@ const rec = (id, kind, strength = 60, importance = 3) => ({
   body: id + '\n\n为什么值得记：测试。',
 })
 
-check('配额常量：8 条，事件 1，要求 2，自己 2', () => {
+check('配额常量：10 条，事件 1，要求 2，自己 1，预期不保底', () => {
   assert.equal(FLOATING_LIMIT, 10)
   assert.equal(EVENT_CAP, 1)
   assert.equal(REQUIRE_MIN, 2)
   assert.equal(SELF_MIN, 1)
+  assert.equal(WISH_MIN, 0, '预期没有保底——配额是「其余自由抢」')
 })
 
 check('事件最多 1 条，哪怕全是事件也不超', () => {
@@ -103,20 +106,37 @@ check('老名字 capKinds 还能用（一个参数限条数）', () => {
   assert.equal(capKinds(records, 2).length, 2)
 })
 
-check('两块新地基：计划和预期各出 1 条', () => {
+check('要办的事单独一段；预期并进【相关记忆】，不再单独成段', () => {
   const block = buildMemoryBlock({
-    records: [rec('r1', '要求')],
+    records: [rec('r1', '要求'), rec('x1', '预期')],
     plans: [rec('p1', '计划')],
-    wishes: [rec('x1', '预期')],
     now: new Date('2026-11-10T12:00:00Z'),
   })
   assert.ok(block.text.includes('【要办的事】'), '缺【要办的事】')
-  assert.ok(block.text.includes('【未来想做】'), '缺【未来想做】')
-  assert.ok(block.text.includes('p1') && block.text.includes('x1'))
+  assert.ok(block.text.includes('p1'))
+  assert.ok(!block.text.includes('【未来想做】'), '【未来想做】已并进相关记忆（WISH_MIN 保底），不该再单独成段')
 })
 
-check('没有计划和预期时不留空标题', () => {
-  const block = buildMemoryBlock({ records: [rec('r1', '要求')], plans: [], wishes: [] })
+check('预期不单独留座：靠强度和相关性抢', () => {
+  const strong = [rec('r1', '要求', 90), rec('x1', '预期', 99)]
+  assert.ok(
+    pickWithQuota(strong, { limit: 10 }).some((r) => r.id === 'x1'),
+    '强的预期该抢得到位置',
+  )
+  // 位置全被更相关的要求/事实占满时，弱预期挤不进来——这是「自由抢」的意思。
+  const crowded = [
+    ...['r1', 'r2', 'r3', 'r4'].map((id) => rec(id, '要求', 99)),
+    ...['f1', 'f2', 'f3', 'f4', 'f5', 'f6'].map((id) => rec(id, '事实', 99)),
+    rec('x1', '预期', 5),
+  ]
+  assert.ok(
+    !pickWithQuota(crowded, { limit: 10 }).some((r) => r.id === 'x1'),
+    '弱预期不该硬留座',
+  )
+})
+
+check('没有计划时不留空标题', () => {
+  const block = buildMemoryBlock({ records: [rec('r1', '要求')], plans: [] })
   assert.ok(!block.text.includes('【要办的事】'), '空块不该出现')
   assert.ok(!block.text.includes('【未来想做】'), '空块不该出现')
 })

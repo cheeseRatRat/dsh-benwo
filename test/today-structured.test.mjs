@@ -161,13 +161,15 @@ await check('「上次」：没有历史就不留空块', async () => {
   assert.ok(!buildMemoryBlock({ last: none }).text.includes('【上次】'), '不许留光秃秃的标题')
 })
 
-await check('「上次」：注入里带「多久以前」，排在今天记录前面', () => {
+await check('「上次」：注入里带绝对日期，排在今天记录前面', () => {
   const whole = buildMemoryBlock({
     last: { day: '2026-11-05', daysAgo: 4, text: '修了核的 bug、装了生图' },
     today: ['22:00 干了一件活。'],
   })
   assert.ok(whole.text.includes('【上次】'), whole.text)
-  assert.match(whole.text, /11\.05 · 4 天前/, '必须说清隔了几天，不然后被当成昨天')
+  assert.match(whole.text, /11\.05/, '要能认出是哪一次')
+  // 2026-12-03：不再写「4 天前」——相对天数每天变，注入文本就每天变，宿主会追加旧注入。
+  assert.ok(!whole.text.includes('天前'), '不许写相对天数：' + whole.text)
   assert.ok(whole.text.indexOf('【上次】') < whole.text.indexOf('【今天记录】'))
 })
 
@@ -210,6 +212,13 @@ await check('今天窗口只取最近 6 小时，夸零点接上昨天', async (
   assert.equal(win.length, 2, '跨零点的两条都该在：' + win.length)
   const far = await readTodayWindow(L, new Date('2026-11-13T12:00:00+08:00'), 6)
   assert.equal(far.length, 0, '过了 6 小时窗口就不该再带')
+})
+
+await check('注入第一行报「今天是哪天」：只一个日期，不带时分和星期', () => {
+  const text = buildMemoryBlock({ now: new Date('2026-12-03T00:30:00+08:00') }).text
+  assert.match(text, /^今天 2026-12-03/u, '第一行必须是今天：' + text.slice(0, 40))
+  assert.ok(!/\d{1,2}:\d{2}/.test(text.split('\n')[0]), '第一行不许带时分（会每轮变）')
+  assert.ok(!/周[一二三四五六日]/.test(text.split('\n')[0]), '第一行不许带星期（能省就省）')
 })
 
 await fs.rm(tmp, { recursive: true, force: true })

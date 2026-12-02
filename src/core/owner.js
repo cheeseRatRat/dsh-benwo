@@ -39,12 +39,18 @@ export function fullOf(raw) {
     .trim()
 }
 
-/** 印象文件正文压成一句：`#` 标题和 `>` 引言都不是印象本身。 */
+/**
+ * 印象文件正文压成一句：`#` 标题和 `>` 引言都不是印象本身。
+ *
+ * 2026-11-22：最多收 4 条。这一段是每轮都带的常驻，条目会随着日子慢慢长，
+ * 不收口迟早把相关记忆挤掉。写多了的留在日记里，进注入的只留最要紧的几条。
+ */
 export function impressionOf(raw) {
   return String(raw || '')
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter((line) => line && !line.startsWith('#') && !line.startsWith('>'))
+    .slice(0, 4)
     .join('；')
 }
 

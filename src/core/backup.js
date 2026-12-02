@@ -6,6 +6,7 @@
  */
 import fs from 'node:fs/promises'
 import path from 'node:path'
+import crypto from 'node:crypto'
 
 const copyTree = async (from, to) => {
   await fs.mkdir(to, { recursive: true })
@@ -59,7 +60,13 @@ export async function backupAll({ coreBase, presenceFile, backupBase, homeFiles 
     } catch {}
   }
   const { bytes, files } = await sizeOf(target)
-  return { ok: true, target, files, bytes, carried }
+  /**
+   * 写完清单再报成功（2026-12-03）。
+   * 清单在 copy 之后、sizeOf 之前写，所以它自己也在统计里——
+   * 但 manifestOf 会跳过自己，verify 也不会把自指算进去。
+   */
+  const manifest = await writeManifest(target)
+  return { ok: true, target, files, bytes, carried, manifest: manifest.file, manifestCount: manifest.manifest.count }
 }
 
 /**
@@ -96,6 +103,78 @@ export async function moveAll({ coreBase, presenceFile, destination, readPresenc
   // 核对完才删旧的
   await fs.rm(source, { recursive: true, force: true })
   return { ok: true, target, files: after.files, bytes: after.bytes, personas }
+}
+
+/**
+ * 备份清单（2026-12-03）：每个文件的相对路径 + 字节数 + sha256。
+ *
+ * 为什么要有：核要能丢到网盘、丢到另一台机器。只拷文件夹，到了那边
+ * 少一个文件、坏一个字节，没人知道。有了 manifest，解包后能当场验。
+ * 路径一律用「/」分隔、相对备份根，不带盘符——换台机器也认。
+ */
+export async function manifestOf(root) {
+  const files = []
+  const walk = async (current) => {
+    for (const entry of await fs.readdir(current, { withFileTypes: true })) {
+      const full = path.join(current, entry.name)
+      if (entry.isDirectory()) await walk(full)
+      else {
+        const stat = await fs.stat(full)
+        const hash = crypto.createHash('sha256').update(await fs.readFile(full)).digest('hex')
+        files.push({
+          path: path.relative(root, full).replace(/\\/g, '/'),
+          bytes: stat.size,
+          sha256: hash,
+        })
+      }
+    }
+  }
+  await walk(root)
+  files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
+  return {
+    format: 'benwo-backup/1',
+    createdAt: new Date().toISOString(),
+    count: files.length,
+    bytes: files.reduce((sum, file) => sum + file.bytes, 0),
+    files,
+  }
+}
+
+/** 把清单写进备份根：manifest.json。它自己不进清单，免得自指。 */
+export async function writeManifest(root, data = null) {
+  const manifest = data || (await manifestOf(root))
+  const file = path.join(root, 'manifest.json')
+  await fs.writeFile(file, JSON.stringify(manifest, null, 2) + '\n', 'utf8')
+  return { file, manifest }
+}
+
+/**
+ * 验一遍：拿 manifest.json 跟磁盘上的实际文件比。
+ * 返回 missing / changed / extra 三类，空就是好的。
+ */
+export async function verifyManifest(root) {
+  const raw = await fs.readFile(path.join(root, 'manifest.json'), 'utf8').catch(() => '')
+  if (!raw) return { ok: false, reason: '没有 manifest.json', missing: [], changed: [], extra: [] }
+  let saved
+  try {
+    saved = JSON.parse(raw)
+  } catch {
+    return { ok: false, reason: 'manifest.json 不是合法 JSON', missing: [], changed: [], extra: [] }
+  }
+  const actual = await manifestOf(root)
+  const savedMap = new Map((Array.isArray(saved.files) ? saved.files : []).map((file) => [file.path, file]))
+  const missing = []
+  const changed = []
+  const extra = []
+  for (const file of actual.files) {
+    if (file.path === 'manifest.json') continue
+    const before = savedMap.get(file.path)
+    if (!before) extra.push(file.path)
+    else if (before.sha256 !== file.sha256 || before.bytes !== file.bytes) changed.push(file.path)
+    savedMap.delete(file.path)
+  }
+  for (const key of savedMap.keys()) if (key !== 'manifest.json') missing.push(key)
+  return { ok: missing.length === 0 && changed.length === 0, missing, changed, extra }
 }
 
 export async function dirStats(dir) {

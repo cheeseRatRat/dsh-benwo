@@ -552,6 +552,13 @@ window.__ModuleLoader__.load({
         const hit = home.filter((item) => item.path === p)[0]
         return hit && hit.title ? hit.title : pathLabel(p)
       }
+      /**
+       * 隐私开关按工作区逐个放（2026-11-23）。
+       * 以前只有一个勾选框、目标取后端记住的 currentCwd，容易开错目录——
+       * 现在每个工作区自己一行一个开关，点哪个就是哪个。
+       */
+      const privFlags = (data.settings && data.settings.privacyFlags) || {}
+      const normKey = (p) => String(p || '').trim().replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
       const editable = persona.editable || {}
       const editableText = Object.keys(editable)
         .filter((key) => editable[key])
@@ -713,26 +720,36 @@ window.__ModuleLoader__.load({
                             },
                             '启用',
                           ),
+                      h(
+                        'button',
+                        {
+                          style: Object.assign({}, S.btn, {
+                            padding: '3px 9px',
+                            fontSize: '11.5px',
+                            opacity: privFlags[normKey(path)] ? 1 : 0.62,
+                          }),
+                          disabled: busy,
+                          onClick: () => setPrivacy(!privFlags[normKey(path)], path),
+                        },
+                        privFlags[normKey(path)] ? '隐私：开' : '隐私：关',
+                      ),
                     ),
                   ),
                 ),
                 wsList.length === 0 ? h('div', { style: S.empty }, '还没有工作区。') : null,
               )
             : null,
+          /**
+           * 全局那个勾选框撤了（2026-11-23）。
+           *
+           * 它的目标取的是后端记住的 currentCwd，不是你现在看的窗口——
+           * 勾上了却开在别的目录上，看着就是「隐私模式不灵」。
+           * 现在每个工作区自己在上面一行一个开关，这里只留一句说明。
+           */
           h(
             'div',
-            { style: Object.assign({}, S.toolbar, { marginTop: '12px' }) },
-            h(
-              'label',
-              { style: Object.assign({}, S.label, { display: 'flex', gap: '8px', alignItems: 'center' }) },
-              h('input', {
-                type: 'checkbox',
-                checked: Boolean(data.settings && data.settings.privacy),
-                disabled: busy,
-                onChange: (event) => setPrivacy(event.target.checked, data.settings && data.settings.cwd),
-              }),
-              '隐私模式（只写自述，不写记忆）',
-            ),
+            { style: Object.assign({}, S.label, { marginTop: '12px' }) },
+            '隐私模式（只写自述、不写记忆）在上面的工作区列表里按工作区单独开 —— 点哪个目录就是哪个。',
           ),
         ),
         h(

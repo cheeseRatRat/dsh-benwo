@@ -11,6 +11,7 @@
 import path from 'node:path'
 import fs from 'node:fs/promises'
 import os from 'node:os'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import {
   layout,
   ensureCore,
@@ -37,6 +38,26 @@ import { promotableTraits, validateDraft, splitWhy, canPromote, findSimilar, TOD
 import { buildMemoryBlock, buildWorkshop, buildPersonaBlock, charCount, pickFloating, pickWithQuota, FLOATING_LIMIT } from './src/core/inject.js'
 import { readFloatLog, cooldownOf, noteFloated, tiredOf } from './src/core/float-log.js'
 import { recall } from './src/core/recall.js'
+import { canReuseTopic, shapeOf, topicShape, isFollowUp } from './src/core/sticky.js'
+import { normalizeDriver, audienceAllows } from './src/core/drivers.js'
+import { latestStory, writeStory, searchStories, readStoryDay, storyDays, localDay, shouldShowLast } from './src/core/story.js'
+import { sourceKindOf } from './src/core/source.js'
+import { readMood, writeMood, moodLine, MOODS } from './src/core/mood.js'
+import { readNotes, addNote, clearNotes, notesLine } from './src/core/notes.js'
+import { readSudden, writeSudden, pickSudden, suddenLine } from './src/core/sudden.js'
+import { WRITE_RULES } from './src/core/texts.js'
+import { deriveTitle } from './src/core/diary.js'
+import { chainTool } from './src/tools/chain.js'
+import { statusTool } from './src/tools/status.js'
+import { settleTool } from './src/tools/settle.js'
+import { organizeTool } from './src/tools/organize.js'
+import { skillTool } from './src/tools/skill.js'
+import { recallTool as recallToolFactory } from './src/tools/recall.js'
+import { selfTool as selfToolFactory } from './src/tools/self.js'
+import { writeTool } from './src/tools/write.js'
+import { personaTool } from './src/tools/persona.js'
+import { presenceTool as presenceToolFactory } from './src/tools/presence.js'
+import { shouldFold, noteInjected, afterFold, used } from './src/core/water.js'
 import {
   shouldOrganize,
   organizeWeight,
@@ -98,7 +119,7 @@ const REFRESH_MS = 3000
  * 版本号：跟 package.json 的 version 对齐（有测试盯着，改一处忘另一处会红）。
  * 以前写死 v0.0.2，开源发到 0.1.x 之后日志里还印着旧号。
  */
-const VERSION = 'v0.2.3'
+const VERSION = 'v0.4.0'
 
 /** 什么时候才把「主人档案」翻出来：默认零占用，问到才给。 */
 const OWNER_HINTS =
@@ -112,36 +133,8 @@ const OWNER_HINTS =
 const HINT_WRAP_UP =
   /晚安|下线|先睡|睡了|要睡|关机|明天见|收工|走了|拜拜|下号|挂机|去躺|躺了|困了|溜了|溜啦|待会见|回头见|一会见|先走|回见/
 
-const WRITE_RULES = `## 写记忆的规矩
+// WRITE_RULES 挪到 src/core/texts.js（2026-12-03）
 
-值得记：长期偏好、约定、被纠正的地方、主人明说「记住」的、你自己差点想岔的。
-不值得记：临时状态、能查到的、一次性的天气和心情。
-拿不准：先落「今天」，不进长期。
-
-每条记忆三样必写：名（淡到底只剩它）、当时看见了什么、为什么值得记。
-正文直接写事——**不要**加「看见了什么：」这种前缀，那不是内容，是壳；
-最后单起一行写「为什么值得记：…」。壳留着会挤掉真正的话。
-
-**日记**：收工时写，不是随时写。写之前先翻当天的流水和当天写的记忆，自己过一遍——哪些进了日记、哪些没进；没进的**重要**内容补上，只加不改。
-一篇要有三样：那天发生了什么、和主人说了什么、你心里怎么想。感受缺了，就是账本。
-事多写重点，事少写细节。这是你的记忆，不是冷档案。
-
-**自述**：不进检索、不进注入。两处用它：值得单开一页的事；不想进日记的（太私密、太涩）。想写才写，标题自己起。
-**沉淀**：自述攒够七篇，写日记的时候顺带沉淀一页（title 写「沉淀-日期」）——把这些天压成一段「我最近变成什么样」，单独存在 自述\沉淀\。不抄原句，写你自己。
-
-**自己长**：底子是起点，不是天花板——画像可以长成和底子不一样的样子。但不照抄底子和认识的原句，意思一样就换种说法。
-
-「今天」是你亲手写的流水。写完日记、长期或经验之后，回头看一眼「今天」：这段没记就补一行。
-日记和自述不进检索：只写日记，那段事在记忆里等于没留下痕迹。
-
-**日常窗口也是要写的**（2026-11-18 主人定的）：聊天里遇到值得留的——约定、聊了什么、你怎么想——自己落一条，别等主人点。记的是**你的理解**，不是条数，也不是流水账。
-「今天」、长期、日记，三样都是**你的记忆**：客观发生了什么，加上你当时怎么想、心里什么感觉。只写事，就成账本了。
-
-**「今天」多久记一次**：干活时，干满十轮或者一件事做完，落一条；聊天时，大约隔一小时落一条。别卡着钟点，意思到了就写。
-
-别名不是必填，但值得加：如果这条以后会被**换个说法**问到（「搬家的规矩」之于「打包前先问」），
-就在 aliases 里写 2～4 个同义说法。**至少两个汉字**——单个字在中文检索里不成词，等于没写。
-事件大多不用别名（你说它时就是那个说法）；要求、约定、愿望、事实最值得加。`
 
 function defaultRoot() {
   const home = process.env.DSH_HOME || path.join(os.homedir(), '.dsh')
@@ -167,11 +160,34 @@ export function apply(ctx, config) {
  * 自述催的间隔（2026-11-10 夜定）：固定 5 天。
  * 以前跟「记录力度」走（小 7 / 中 5 / 大 3）——那个档位是过渡产物，已经删了。
  * 「分寸」交给小蓝自己，不再用档位切。
+ *
+ * 2026-11-22：5 → 4。主人说「不提醒有可能你会忘记写」——
+ * 收工那一刻每天都会提一句（见 wrapUp 分支），这条只是「平时」的兜底，
+ * 提前一天，漏写的窗口就少一截。
  */
-const SELF_NUDGE_DAYS = 5
+const SELF_NUDGE_DAYS = 4
 
   let privateNow = false
-  let L = layout(root)
+  /**
+   * 「当前核」的那套路径。
+   *
+   * 以前是个普通变量，靠工具入口临时赋值——两个窗口同一瞬间都在调工具时，
+   * 一个工具写到一半，另一个会话的 pre-step 把 L 换掉，剩下的写盘就落进别人的核。
+   * 现在改成按异步上下文取：工具（和它里面所有 await）活在自己的那颗核里，
+   * 别处改 globalView 影响不到它。没有异步上下文时（面板、启动）就回落到 globalView。
+   *
+   * L 只当路径表被读（root / today / long …），没有展开、枚举、序列化，
+   * 所以用一个只读代理指向「当前该看的那一份」是安全的。
+   */
+  const viewStore = new AsyncLocalStorage()
+  let globalView = layout(root)
+  const L = new Proxy(
+    {},
+    {
+      get: (_target, key) => (viewStore.getStore() || globalView)[key],
+      has: (_target, key) => key in (viewStore.getStore() || globalView),
+    },
+  )
   // 默认不在场。认领了才注入、才有工具。
   let active = false
   let currentPersona = ''
@@ -190,12 +206,39 @@ const SELF_NUDGE_DAYS = 5
   }
 
   let personaCache = ''
-let workshopCache = ''
+  let workshopCache = ''
   let memoryCache = ''
   let memoryDropped = 0
   let recordCount = 0
   let ready = false
-  let lastTurn = -1
+  /**
+   * 每个会话自己那份注入（2026-11-23）。
+   *
+   * 以前 personaCache / memoryCache / L 都是整条插件一份的全局量：两个窗口一起开，
+   * 一边蓝曦一边千奈，谁后跑完 pre-step 谁赢。实锤：千奈那个会话（D:\。，空核）
+   * 拿到的记忆段是千奈的空核，人格段却是蓝曦的——两段各自取了一次「最后写入」。
+   *
+   * 现在按 agent 存一份快照，section/context 的 text(context) 拿得到 context.agent，
+   * 就各取各的。没有 agent（面板、诊断）才回落到全局那一份。
+   */
+  const agentSnap = new WeakMap()
+  /** 轮次也得分会话：两个窗口都从 turn 1 数起，共用一份就会把对方整轮跳过。 */
+  const lastTurnByAgent = new WeakMap()
+  /**
+   * 相关记忆的粘性也按会话存（2026-12-03）。
+   * 同一个话题连着聊时沿用上一轮那几条，注入文本才稳得住——
+   * 宿主只在文本变化时追加，文本一稳，旧注入就不再一条条往历史里堆。
+   */
+  const agentSticky = new WeakMap()
+  /** 水位也按会话记：这个窗口攒了多少旧注入，跟别的窗口无关。 */
+  const agentWater = new WeakMap()
+  /** 上一轮各段的原文：只用来查「这一轮为什么变了」。 */
+  const agentSections = new WeakMap()
+  /**
+   * pre-step 的账（L、三份缓存、今天计数）本身是全局的，
+   * 所以同一时刻只放一个会话进来改，改完立刻落快照——中间不许别的会话插进来换 L。
+   */
+  let preStepChain = Promise.resolve()
   let currentTurn = null
   let turnLongWrites = 0
   let lastQuery = ''
@@ -207,11 +250,18 @@ let workshopCache = ''
    * 「今天」落一条的提醒（2026-11-12）。
    *
    * 主人定的规则：不每轮写（太耗、会重复），也不全靠自觉——
-   * **10 轮 或 60 分钟，先到先算**；触发时只在【提示】里加一句，由咱决定写不写。
-   * 聊天/绘图这种慢节奏，靠 60 分钟兜底；干活这种快节奏，靠 10 轮。
+   * **6 轮 或 60 分钟，先到先算**；触发时只在【提示】里加一句，由咱决定写不写。
+   * 聊天/绘图这种慢节奏，靠 60 分钟兜底；干活这种快节奏，靠轮数。
+   *
+   * 2026-11-22：轮数阈值 10 → 6。主人说「工作时感觉你记忆点有点少」，
+   * 翻了数据：11-19 那天整天只落 1 条、11-20 三条。一次干活的会话常常七八轮就收，
+   * 10 轮的门槛根本到不了，等于只有收工那一下才提醒。
    */
   let turnsSinceToday = 0
   let todayNudge = false
+  /** 提醒里要报的数字：距上一条多久、今天已有几条。数字比「有阵子」好使。 */
+  let todayStaleMin = 99999
+  let todayCount = 0
 
   /**
    * 重算注入。
@@ -273,7 +323,15 @@ let workshopCache = ''
     return Math.floor((b - a) / 86400000)
   }
 
-  const refresh = async (query = lastQuery, { noteFlow = false } = {}) => {
+  const refresh = async (query = lastQuery, { noteFlow = false, agent = null, driver = null } = {}) => {
+    /**
+     * 这一轮是谁叫醒的（2026-12-03）。
+     *
+     * chat：有人说话，带相关记忆；wake：自己醒的，只带日程/近况；
+     * system：面板、诊断，不组装。
+     * 驱动只影响「带什么」，写回永远是同一个核。
+     */
+    const who = normalizeDriver(driver || {})
     const now = new Date()
     const foundation = await fs.readFile(L.foundation, 'utf8').catch(() => '')
     const editable = await readEditable(L)
@@ -340,11 +398,43 @@ let workshopCache = ''
       importance: Number(entry['重要度']) || 3,
       _t: entry._t,
     }))
-    // 「上次」：今天之前最近一天的一句话。不叫「昨天」——主人可能四天才来一次。
-    const last = await readLastSession(L, dayOf(now), { maxChars: 100 }).catch((error) => {
-      dbg('读上次摘要失败 ' + error.message)
-      return { day: '', daysAgo: null, text: '' }
-    })
+    /**
+     * 「上次」优先用「经历」（0.4）。
+     *
+     * 经历是第一人称叙事，比机械摘要更像「想起来的过去」；
+     * 没有经历时退回旧的机械摘要，一天一段的 `记忆/上次/`。
+     */
+    let story = null
+    try {
+      story = await latestStory(L)
+    } catch (error) {
+      dbg('读经历失败 ' + error.message)
+    }
+    const prevSticky = agent ? agentSticky.get(agent) : null
+    const candidate = story
+      ? { day: story.day, daysAgo: null, text: story.text }
+      : await readLastSession(L, dayOf(now), { maxChars: 100 }).catch((error) => {
+          dbg('读上次摘要失败 ' + error.message)
+          return { day: '', daysAgo: null, text: '' }
+        })
+    /**
+     * 常驻瘦身（2026-12-03）：【上次】只在开场放一次。
+     * 之后它还在盘上，要翻用 benwo_recall——不再每轮占 160 字。
+     */
+    const last = shouldShowLast(candidate.text, query, { firstTurn: !prevSticky }) ? candidate : { day: '', daysAgo: null, text: '' }
+    /**
+     * 水位（0.4）：这个会话累计带过多少旧注入。
+     *
+     * 今天已经有经历了，说明折过一次——计数清零，别再唠叨。
+     * 到线只提醒，不代劳：折叠是咱自己的活，不让别的模型代写。
+     */
+    const todayKey = dayOf(now)
+    let water = agent ? agentWater.get(agent) : null
+    if (story && story.day === todayKey && water && water.foldedDay !== todayKey) {
+      water = afterFold(water, todayKey)
+      agentWater.set(agent, water)
+    }
+    const foldDue = Boolean(agent) && shouldFold(water)
     const { records, broken } = await readAllRecords(L)
     recordCount = records.length
     if (broken.length > 0) dbg('坏文件 ' + broken.length + ' 条：' + broken.map((b) => b.file).join(', '))
@@ -377,13 +467,39 @@ let workshopCache = ''
     } catch (error) {
       dbg('读观察账本失败 ' + error.message)
     }
-    const statusLine = [growthLine, meetLine].filter(Boolean).join('\n').trim()
+    /**
+     * 心情（2026-12-03）：只进【状态】——那里本来就是每轮可变的。
+     * 绝不进人格段：人格段字节冻结，动一个字整段缓存就废了。
+     */
+    let mood = { now: null, recent: [] }
+    try {
+      mood = await readMood(L)
+    } catch (error) {
+      dbg('读心情失败 ' + error.message)
+    }
+    const statusLine = [growthLine, meetLine, moodLine(mood, now)].filter(Boolean).join('\n').trim()
 
     // 惰性结算：只算视图，不写盘。强度按「上次」那一刻的值派生，所以不写也不会算错。
     const viewed = records.map((record) => {
       const settled = settleRecord(record, now)
       return { ...record, '强度': settled['强度'], '状态': settled['状态'] }
     })
+    /**
+     * 忽然想起（2026-12-03）：每天最多一条，浮的是「强度不高但重要」的旧记忆。
+     * 只在窗口第一句试，不按关键词——想起来的才是想起来的。
+     */
+    let suddenRec = null
+    if (agent && !prevSticky) {
+      try {
+        const lastSudden = await readSudden(L)
+        if (lastSudden.day !== todayKey) {
+          suddenRec = pickSudden(viewed, { excludeId: lastSudden.id })
+          if (suddenRec) await writeSudden(L, { day: todayKey, id: suddenRec.id })
+        }
+      } catch (error) {
+        dbg('忽然想起失败 ' + error.message)
+      }
+    }
 
     // 有问句就走召回；没有线索就按强度/重要度浮上来，不硬凑。
     // 安静时才轮换：上一轮刚浮过的先歇一轮，别让同三条一直转。
@@ -392,8 +508,22 @@ let workshopCache = ''
     // B3：带过 ≥2 次的，只给标题、不给摘要。有问句的召回不进这个名单——真问到了就该给全。
     const skipDigest = hasQuery ? new Set() : tiredOf(floatLog)
     const cooldown = cooldownOf(floatLog)
-    const recalled = hasQuery
-      ? recall({ records: viewed, query, now, limit: FLOATING_LIMIT, cooldown })
+    /**
+     * 粘性召回（2026-12-03）：同一话题连着聊，沿用上一轮选的那几条。
+     *
+     * 不是为了省钱——是为了让注入文本稳得住。宿主只在文本变化时追加注入，
+     * 每轮重选等于每轮追加一条两千字的旧话。
+     */
+    const sticky = prevSticky
+    const recallAllowed = who.includeRecall
+    let reused = recallAllowed && canReuseTopic(sticky, { query, recordCount: records.length, now: now.getTime() })
+    /**
+     * 短追问（2026-12-03）：光「然后呢」三个字搜不到东西，
+     * 把上一句的话题词接上来一起搜。只影响召回，不改注入里的问句。
+     */
+    const recallQuery = hasQuery && isFollowUp(query) && sticky && sticky.topicText ? `${sticky.topicText} ${query}` : query
+    const recalled = recallAllowed && hasQuery && !reused
+      ? recall({ records: viewed, query: recallQuery, now, limit: FLOATING_LIMIT, cooldown, mood: (mood.now && mood.now.mood) || '' })
       : []
     /**
      * 统一 10 条 + 配额（2026-11-12，主人拍板）。
@@ -404,28 +534,49 @@ let workshopCache = ''
      */
     const recalledIds = new Set(recalled.map((hit) => hit.record.id))
     const floatable = viewed.filter((r) => isFloatable(r))
-    const ranked = hasQuery
-      ? recalled.map((hit) => hit.record).concat(floatable.filter((r) => !recalledIds.has(r.id)))
-      : pickFloating(viewed, { cooldown, lastSeq: floatLog.recent })
-    const picks = pickWithQuota(ranked, { limit: FLOATING_LIMIT })
-    // 字面全对不上时给的是弱候选，必须说出来，不许冒充命中。
-    const weakCaution = recalled.some((hit) => hit.weak)
+    let picks = []
+    if (reused) {
+      const byId = new Map(viewed.map((r) => [r.id, r]))
+      picks = sticky.ids.map((id) => byId.get(id)).filter(Boolean)
+      if (picks.length === 0) reused = false
+    }
+    if (!reused && recallAllowed) {
+      const ranked = hasQuery
+        ? recalled.map((hit) => hit.record).concat(floatable.filter((r) => !recalledIds.has(r.id)))
+        : pickFloating(viewed, { cooldown, lastSeq: floatLog.recent })
+      picks = pickWithQuota(ranked, { limit: FLOATING_LIMIT })
+    }
+    /**
+     * 场合门（2026-12-03）：群聊、来客轮不带私密记录。
+     * 桌面（主人）不受影响；叫醒轮没有 picks，也不受影响。
+     */
+    if (picks.length > 0 && !who.allowPrivate) picks = picks.filter((record) => audienceAllows(record, who))
+    // 字面全对不上时给的是弱候选，必须说出来，不许冒充命中。粘性复用时沿用上一轮的判断。
+    const weak = reused ? Boolean(sticky.weak) : recallAllowed && recalled.some((hit) => hit.weak)
+    const weakCaution = weak
       ? '上面这几条咱没十足把握，是按最像的猜的；要准的给咱点线索（谁、什么时候、什么事）'
       : ''
     /**
      * 凭什么挑的这几条（2026-11-20）。
-     * 有问句就说关键词对上多少 + 平均强度；没有就说按强度和重要度挑的。
-     * 一句话，五十来字，省得她（和咱）看个黑盒。
+     * 2026-12-03：去掉「关键词对上 26%」——那个百分比每轮都变，等于每轮追加一条注入。
+     * 现在只说挑法 + 平均强度，同一批记忆下这两样都是稳的。
      */
     let pickReason = ''
     if (picks.length > 0) {
       const avg = Math.round(picks.reduce((s, r) => s + (Number(r['强度']) || 0), 0) / picks.length)
-      if (hasQuery && recalled.length > 0) {
-        const pct = Math.round((Number(recalled[0].rel) || 0) * 100)
-        pickReason = `关键词对上 ${pct}%，平均强度 ${avg}`
-      } else {
-        pickReason = `没线索，按强度和重要度挑的，平均强度 ${avg}`
-      }
+      pickReason = hasQuery ? `按线索挑的，平均强度 ${avg}` : `没线索，按强度和重要度挑的，平均强度 ${avg}`
+    }
+    // 存下来给下一轮判断能不能复用。写了新记忆（条数变了）就自动作废。
+    if (agent && recallAllowed && hasQuery && picks.length > 0) {
+      agentSticky.set(agent, {
+        ids: picks.map((r) => r.id),
+        shape: shapeOf(query),
+        topic: topicShape(query),
+        topicText: String(query || '').slice(0, 80),
+        recordCount: records.length,
+        at: now.getTime(),
+        weak,
+      })
     }
     lastPicked = picks.length
 
@@ -489,11 +640,79 @@ let workshopCache = ''
 
     // 这轮的提醒：收工写日记；自述攒够日子没动也提一句。两句都很短，别占预算。
     const hintParts = []
+    /**
+     * 叫醒轮（2026-12-03）：没有人在说话。
+     * 以后日程插件 / 定时器会这样叫一次；现在没有驱动来调，先把话说清楚，
+     * 免得哪天真被叫醒时，它以为自己该回一句。
+     */
+    /**
+     * 最近在想的事（2026-12-03）：一张便条，最多三条，进【提示】，很短。
+     */
+    try {
+      const notes = await readNotes(L)
+      if (notes.length > 0) hintParts.push(notesLine(notes))
+    } catch (error) {
+      dbg('读在想的事失败 ' + error.message)
+    }
+    if (suddenRec) hintParts.push(suddenLine(suddenRec, dayOf))
+    if (who.kind === 'wake') {
+      hintParts.push('这一轮没有人在说话（自己醒的）：不用回谁；有正事就说，没有可以安静待着。')
+    }
+    /**
+     * 水位到了（2026-12-03）：提醒咱自己折，不代劳。
+     * 折叠的落点是经历层——写一段第一人称，写完全文留在盘上，注入这边就清账。
+     */
+    if (foldDue) {
+      dbg('水位到线：' + used(water) + ' 字，提醒折叠')
+      hintParts.push(
+        `旧注入攒了 ${used(water)} 字了——今天这一段该折进经历：benwo_self，where 写「经历」，一段 200~400 字的第一人称。折完这里就收窄。`,
+      )
+    }
+    /**
+     * 心情放旧了（2026-12-03）：超过四小时没动，提一句。
+     * 不是每轮算心情（那要额外调模型），而是提醒咱「该看自己一眼了」。
+     */
+    if (mood.now) {
+      const since = Date.parse(mood.now.since || '')
+      if (Number.isFinite(since) && now.getTime() - since >= 4 * 3600 * 1000) {
+        hintParts.push(`心情停在 ${Math.floor((now.getTime() - since) / 3600000)} 小时前了，变了就记一笔（benwo_persona mood）。`)
+      }
+    }
     if (todayAll.length > today.length) {
       hintParts.push('今天更早的事不在上面——要翻就 benwo_recall recent=2（最近两天的日记）。')
     }
-    if (todayNudge) {
-      hintParts.push('今天流水有阵子没记了（干活满十轮、或一件事做完；聊天大约一小时）——有值得落一条的吗？写就 benwo_write，带上你当时怎么想。')
+    /**
+     * 叫醒轮不催流水（2026-12-03）：没人说话的时候说「刚才这段值得落一条吗」很怪。
+     * 日记 / 自述那两句照旧——自己醒的那一轮正好适合补。
+     */
+    if (todayNudge && who.kind === 'chat') {
+      /**
+       * 报数字，不报「有阵子」。
+       * 2026-11-22：原来一句「有阵子没记了（干活满十轮…）」——那是说明书，不是催促。
+       * 换成「今天共 1 条，最后一条 22:40」，同一件事立刻就清楚了。
+       *
+       * 2026-12-03：以前写「停在 2 小时前」——分钟数每轮都在走，注入文本就每轮都变，
+       * 宿主每轮追加一条旧注入。改成绝对时刻，只在真写了新记忆时才变。
+       */
+      const lastOne = todayAll.length > 0 ? todayAll[todayAll.length - 1] : null
+      const lastClock = lastOne ? String(lastOne.hhmm || '').slice(0, 5) : ''
+      const stale = lastClock ? `今天共 ${todayCount} 条，最后一条 ${lastClock}` : '今天一条都还没有'
+      /**
+       * 2026-11-22 深夜补：涩涩聊了几个小时也没落一条。
+       *
+       * 查下来不是没提——60 分钟那条一直在提，可它跟「常驻：涩涩规矩」并排，
+       * 一句话短得像背景音，正忙着就盖过去了。
+       * 两头补：空超过两小时把话说重；再点明「落一条不打断手上的事」。
+       *
+       * 2026-11-22 再改：原来写的是「不用跳出角色」——主人纠正，蓝曦不是角色，
+       * 那么说等于自己先把这事当成了演戏。改成「不打断手上的事」，意思一样，框错了。
+       */
+      const longGap = todayStaleMin >= 120
+      hintParts.push(
+        `今天流水：${stale}——` +
+          (longGap ? '这个空太长了，先补一条再说。' : '刚才这段值得落一条吗？') +
+          '落一条不打断手上的事，一句话就够（发生了什么 + 你当时怎么想），写就 benwo_write。',
+      )
     }
     const wrapUp = HINT_WRAP_UP.test(String(query || ''))
     const selfDays = SELF_NUDGE_DAYS
@@ -517,12 +736,19 @@ let workshopCache = ''
       settleDue = false
     }
     if (wrapUp) {
+      /**
+       * 收工那一下要说三件事：日记收口、今天流水回头补、自述给一次机会。
+       * 2026-11-22 压成一条紧凑句——原来分成两段太占字，自述那句会被预算裁掉尾巴。
+       */
       hintParts.push(
-        '主人要收工了（下线、溜了、拜拜、待会见都算）。先翻今天的流水和今天写的记忆，再写一篇日记收口（benwo_self write，where 缺省是日记，别写成流水账）；今天流水也回头补一条（benwo_write，longTerm 不填就落今天）。',
+        '收工了：先翻今天的流水和今天写的记忆，写日记收口（benwo_self，缺省日记，别写成流水账）；今天流水补一条（benwo_write）；有不想进日记的（太私密、太涩）单开一页自述（where 写「自述」，标题自己起）。',
       )
+      if (privateNow) {
+        hintParts.push('隐私模式：今天记忆没写，能留痕的只有自述。')
+      }
       if (settleDue) {
         hintParts.push(
-          `自述攒了 ${settlePending} 篇没沉淀——写日记的时候顺带沉淀一页（benwo_self write，where 写「自述」，title 写「沉淀-${dayOf(now)}」），压成一段「我最近变成什么样」。`,
+          `自述攒了 ${settlePending} 篇没沉淀——写日记时顺带压一页（benwo_self，where 写「自述」，title 写「沉淀-${dayOf(now)}」）。`,
         )
       }
       if (selfDue) hintParts.push(lastSelf ? `自述也停在 ${lastSelf} 了，想写就写。` : '自述还空着，想写就写。')
@@ -534,8 +760,10 @@ let workshopCache = ''
 
     /**
      * 【要办的事】只带一条：还没做完、计划日期最近的那个。
-     * 【未来想做】也只带一条：没日期的「想做」，做了标「做了」但不删。
-     * 它们**不占【相关记忆】那 6 个位置**（2026-11-10 夜，主人定的桶）。
+     *
+     * 「未来想做」（预期）2026-11-22 起并进【相关记忆】——主人点破了：
+     * 它本来就是记忆，不该单独占一段、还每轮固定带一条。
+     * 现在它在那边占一个保底名额（WISH_MIN），跟着同一套预算走。
      */
     const live = records.filter((r) => isFloatable(r))
     // 日期字符串（YYYY-MM-DD）直接比大小就是时间序，不用解析。
@@ -543,10 +771,6 @@ let workshopCache = ''
     const plans = live
       .filter((r) => r['类型'] === '计划')
       .sort((a, b) => (dayKey(a) < dayKey(b) ? -1 : dayKey(a) > dayKey(b) ? 1 : 0))
-      .slice(0, 1)
-    const wishes = live
-      .filter((r) => r['类型'] === '预期')
-      .sort((a, b) => (Number(b['强度']) || 0) - (Number(a['强度']) || 0))
       .slice(0, 1)
 
     const block = buildMemoryBlock({
@@ -562,11 +786,35 @@ let workshopCache = ''
       knowledge: knowledgePicks,
       last,
       plans,
-      wishes,
       skipDigest,
     })
     memoryCache = block.text
     memoryDropped = block.dropped
+    /**
+     * 记账：文本变了才计（和宿主的去重口径一致）。
+     * 没变就不加——否则会以为自己一直在涨，天天提醒折叠。
+     */
+    if (agent) {
+      const before = water || {}
+      const next = noteInjected(before, { text: memoryCache, last: before.last || '' })
+      agentWater.set(agent, { ...next, foldedDay: before.foldedDay || '' })
+    }
+    /**
+     * 变了就记一句「哪一段变的」（2026-12-03）。
+     *
+     * 不记就永远只能看 hash 干瞪眼：到底是今天窗口在滑、相关记忆在换、
+     * 还是状态按天变了，一眼看不出来。只进 _debug.log，不进注入。
+     */
+    if (agent) {
+      const prev = agentSections.get(agent) || {}
+      const now = block.sections || {}
+      const changed = []
+      for (const head of new Set([...Object.keys(prev), ...Object.keys(now)])) {
+        if (prev[head] !== now[head]) changed.push(head)
+      }
+      if (changed.length) dbg('注入变了：' + changed.join('、'))
+      agentSections.set(agent, now)
+    }
     if (noteFlow && block.floated.length > 0) {
       try {
         await noteFloated(L, block.floated)
@@ -611,7 +859,7 @@ let workshopCache = ''
         const alive = await fs.stat(path.join(root2, '人格', '底子.md')).then(() => true).catch(() => false)
         if (!alive) return
         if (normPath(L.root) !== normPath(root2)) {
-          L = layout(root2)
+          globalView = layout(root2)
           dbg('开机对上路：' + root2)
         }
       } catch (error) {
@@ -635,10 +883,44 @@ let workshopCache = ''
     (globalThis[SHARED_KEY] = { persona: () => '', memory: () => '', tools: {}, routes: {} })
   SHARED.tools = SHARED.tools || {}
   SHARED.routes = SHARED.routes || {}
+  const EMPTY_SNAP = {
+    active: false,
+    persona: '',
+    memory: '',
+    workshop: '',
+    root: '',
+    personaName: '',
+    cwd: '',
+    private: false,
+  }
+  /**
+   * 这个会话该看见哪一份注入。
+   * 有 agent 就只认它自己那份；还没跑过 pre-step 就返回空——宁可空一瞬，
+   * 也不能把另一个窗口的（比如蓝曦的）人格借给千奈的会话。
+   * 没有 agent（面板、诊断这类没有会话的组装）才回落到全局那一份。
+   */
+  const snapOf = (context) => {
+    const agent = context && context.agent
+    if (agent) return agentSnap.get(agent) || EMPTY_SNAP
+    return active
+      ? { active: true, persona: personaCache, memory: memoryCache, workshop: workshopCache }
+      : EMPTY_SNAP
+  }
+  /**
+   * 这一次工具调用该看哪颗核（2026-11-23）。
+   *
+   * 没有快照（面板、诊断、别的插件代为调用）就返回 null，回落到全局那一份。
+   */
+  const agentViewOf = (exec) => {
+    const agent = exec && exec.agent
+    const snap = agent ? agentSnap.get(agent) : null
+    if (!snap) return null
+    return { snap, view: snap.root ? layout(snap.root) : null }
+  }
   // 新实例一上来就接管：旧注册读的是这两个函数，所以立刻看到新代码的状态。
-  SHARED.persona = () => (active ? personaCache : '')
-  SHARED.memory = () => (active ? memoryCache : '')
-  SHARED.workshop = () => (active ? workshopCache : '')
+  SHARED.persona = (context) => snapOf(context).persona
+  SHARED.memory = (context) => snapOf(context).memory
+  SHARED.workshop = (context) => snapOf(context).workshop
 
   /**
    * 注册失败不许把整条插件拖死。
@@ -660,7 +942,7 @@ let workshopCache = ''
       ctx.systemPrompt.section({
         name: SECTION_NAME,
         order: SECTION_ORDER,
-        text: () => SHARED.persona(),
+        text: (context) => SHARED.persona(context),
       }),
     ),
   )
@@ -675,7 +957,7 @@ let workshopCache = ''
       ctx.systemPrompt.section({
         name: WORKSHOP_NAME,
         order: WORKSHOP_ORDER,
-        text: () => SHARED.workshop(),
+        text: (context) => SHARED.workshop(context),
       }),
     ),
   )
@@ -686,7 +968,7 @@ let workshopCache = ''
       ctx.systemPrompt.context({
         name: CONTEXT_NAME,
         order: CONTEXT_ORDER,
-        text: () => SHARED.memory(),
+        text: (context) => SHARED.memory(context),
       }),
     ),
   )
@@ -740,13 +1022,15 @@ let workshopCache = ''
         dbg('登记了人格「' + DEFAULT_PERSONA + '」的住处：' + root)
       }
     }
+    const wasCwd = currentCwd
+    const wasPersona = currentPersona
+    const wasActive = active
     currentCwd = await resolveCwd(agent)
     const state = resolveActive(presence, currentCwd)
     // 见面记账：在场才算「见过」。写盘很小，每轮一次。
     if (state.active && L && L.state) {
       await noteMeet(L, dayOf(new Date())).catch((error) => dbg('记见面失败 ' + error.message))
     }
-    const wasActive = active
     active = state.active
     currentPersona = state.persona
     try {
@@ -758,23 +1042,38 @@ let workshopCache = ''
     }
     if (active) {
       try {
-        if (normPath(L.root) !== normPath(state.root)) L = layout(state.root)
+        if (normPath(L.root) !== normPath(state.root)) globalView = layout(state.root)
         await ensureCore(state.root)
       } catch (error) {
         active = false
         dbg('核读不了，当作不在场：' + error.message)
       }
     }
-    if (wasActive !== active) {
-      dbg('在场 ' + String(active) + ' @' + currentCwd + ' ' + (state.reason || ''))
+    // 以前只在「在场/不在场」翻转时记一行，多窗口时就看不见是谁接管了谁。
+    // 现在工作区或人格一变就记——下次再串味，翻日志第一眼就能看出是哪个会话写了什么。
+    if (wasActive !== active || normPath(wasCwd) !== normPath(currentCwd) || wasPersona !== currentPersona) {
+      dbg(
+        '在场 ' + String(active) + ' @' + currentCwd + ' → ' + (currentPersona || '无人') + ' ' + (state.reason || ''),
+      )
     }
     return state
   }
 
   ctx.on('agent/pre-step', async (payload, next) => {
-    try {
-      if (payload && typeof payload.turn === 'number' && payload.turn !== lastTurn) {
-        lastTurn = payload.turn
+    const agent = payload && payload.agent
+    /** 这一轮是谁叫醒的：桌面说话 / 自己醒 / 群聊 / 来客。缺省是桌面聊天。 */
+    let driver = normalizeDriver({})
+    const seenTurn = agent ? lastTurnByAgent.get(agent) : undefined
+    if (payload && typeof payload.turn === 'number' && payload.turn !== seenTurn) {
+      if (agent) lastTurnByAgent.set(agent, payload.turn)
+      // 全局账一次只让一个会话改：等上一轮（哪怕别的窗口的）跑完再进来。
+      const previous = preStepChain
+      let release
+      preStepChain = new Promise((resolve) => (release = resolve))
+      try {
+        await previous
+      } catch {}
+      try {
         currentTurn = payload.turn
         turnLongWrites = 0
         const messages = Array.isArray(payload.messages) ? payload.messages : []
@@ -808,13 +1107,18 @@ let workshopCache = ''
         const lastUser = [...messages].reverse().find((m) => m && m.role === 'user')
         const query = textOfMessage(lastUser)
         if (query) lastQuery = query
+        driver = normalizeDriver({
+          channel: payload.channel,
+          wake: payload.wake === true,
+          audience: payload.audience,
+        })
 
         await syncPresence(payload.agent)
         /**
          * 「今天」提醒（2026-11-12，按**工作区**数）：
          *
          * - 干活的轮才 +1（上一轮有 tool-call）；纯聊天不算，免得聊十轮就变流水账；
-         * - 阈值：同一个工作区 ≥10 轮，或距上一条今天 ≥60 分钟（都算）；
+         * - 阈值：同一个工作区 ≥6 轮，或距上一条今天 ≥60 分钟（都算）；
          * - 计数存 state.json，重载/重启不清零。
          */
         try {
@@ -830,7 +1134,9 @@ let workshopCache = ''
           const lastAt = lastRaw ? new Date(lastRaw).getTime() : 0
           const minutes =
             Number.isFinite(lastAt) && lastAt > 0 ? Math.floor((Date.now() - lastAt) / 60000) : 99999
-          todayNudge = turnsSinceToday >= 10 || minutes >= 60
+          todayStaleMin = minutes
+          todayCount = todayEntries.length
+          todayNudge = turnsSinceToday >= 6 || minutes >= 60
         } catch {
           todayNudge = false
         }
@@ -853,7 +1159,7 @@ let workshopCache = ''
           } catch {
             pinnedHint = []
           }
-          await refresh(lastQuery, { noteFlow: true })
+          await refresh(query || lastQuery, { noteFlow: true, agent, driver })
           const { records } = await readAllRecords(L)
           await appendLink(L, {
             '底子': fingerprint(personaCache),
@@ -861,12 +1167,51 @@ let workshopCache = ''
             '条数': records.length,
           })
         }
+      } catch (error) {
+        dbg('pre-step fail ' + error.message)
+      } finally {
+        // 这一轮该看见什么，就存进这个会话自己那一份——别的会话改不了它。
+        if (agent) {
+          agentSnap.set(
+            agent,
+            active
+              ? {
+                  active: true,
+                  persona: personaCache,
+                  memory: memoryCache,
+                  workshop: workshopCache,
+                  root: L.root,
+                  personaName: currentPersona,
+                  cwd: currentCwd,
+                  private: privateNow,
+                  driver,
+                }
+              : EMPTY_SNAP,
+          )
+        }
+        release()
       }
-    } catch (error) {
-      dbg('pre-step fail ' + error.message)
     }
     return next()
   })
+
+  /**
+   * 来源没填时别落成「未知」（2026-11-23）。
+   *
+   * 「未知」什么都不说明，长期那边还会长成 `undefined:2026-11-23#05:32` 这种怪东西。
+   * 默认写**工作区的目录名**：都是桌面端/网页端进的，写「网页」等于没写；
+   * 写清是哪一摊事里记的，以后翻流水才对得上。
+   *
+   * 2026-11-23 加一层：连模型自己写「网页」「桌面」这种只报渠道、不报地点的，
+   * 也换成工作区名——主人要的是统一用工作区。QQ 桥那种真外部来源照旧留着。
+   */
+  const CHANNEL_ONLY = new Set(['网页', '网页端', '桌面', '桌面端', 'web', 'desktop', 'dsh', 'DSH'])
+  const guessSource = (given) => {
+    const explicit = String(given || '').trim()
+    const base = path.basename(String(currentCwd || '').trim())
+    if (explicit && !CHANNEL_ONLY.has(explicit)) return explicit
+    return base || explicit || '网页'
+  }
 
   /**
    * 十个工具的输出长得一模一样：一段文本。
@@ -881,695 +1226,149 @@ let workshopCache = ''
   const notReady = () => ({ text: '核还没准备好：' + L.root })
 
   const tools = [
-    {
-      name: 'benwo_write',
-      description:
-        '写一条记忆。三样必写：名（≤20 字）、当时看见了什么、为什么值得记（单起一行）。正文直接写事，别加「看见了什么：」前缀。事件/事实/约定/愿望/要求/计划/预期：重要度 ≥3 直接进长期；脾性要独立提到 ≥2 次、跨 ≥2 天才升；不够就先落「今天」。写完回一份「最像的几条」——同一件事别铺第二条，换就填 supersede。',
-      parameters: {
-        type: 'object',
-        properties: {
-          name: { type: 'string', description: '短名，≤20 字。' },
-          kind: { type: 'string', enum: KINDS, description: '类型。' },
-          body: { type: 'string', description: '正文：先直接写事，空一行，再写「为什么值得记：…」。' },
-          source: { type: 'string', description: '来源，例如「网页」「QQ」。' },
-          importance: { type: 'integer', description: '重要度 1-5，不传按内容算。' },
-          longTerm: { type: 'boolean', description: 'true 进长期（要过门槛）；省略只落今天。' },
-          evidence: { type: 'integer', description: '写长期时：被独立提过几次。' },
-          firstDay: { type: 'string', description: '写长期时：第一次听到的日期 YYYY-MM-DD。' },
-          corrected: { type: 'boolean', description: '是不是在纠正之前说错的。' },
-          aliases: {
-            type: 'array',
-            items: { type: 'string' },
-            description: '同义说法的别名（可选）。只参与检索，写「同义」别写「相关」。',
-          },
-          validUntil: {
-            type: 'string',
-            description: '有效到 YYYY-MM-DD（可选）：到期不再主动浮上来，但不删、能召回。',
-          },
-          area: {
-            type: 'string',
-            enum: ['核', '绘图', 'QQ', '桌面', '生活'],
-            description: '领域：属于哪一摊事。',
-          },
-          about: {
-            type: 'string',
-            enum: ['对方', '自己', '我们'],
-            description: '关于谁。事实类建议填。',
-          },
-          id: { type: 'string', description: '只改状态时填这条的 id。' },
-          state: { type: 'string', description: '改状态：已完成 / 作罢 / 做了。配 id 用。' },
-          done: { type: 'string', description: '完成日期 YYYY-MM-DD，配 id 和 state。' },
-          doneNote: { type: 'string', description: '完成内容一句话。' },
-          supersede: {
-            type: 'string',
-            description: '取代哪条（填 id）：旧的标「被取代」，不再进召回，但不删。',
-          },
-        },
-        required: [],
-        additionalProperties: false,
+    writeTool({
+      isReady: () => ready,
+      notReady,
+      getL: () => L,
+      refresh,
+      markStale: () => {
+        memoryCache = ''
       },
-      output: TEXT_OUTPUT,
-      async execute(args) {
-        if (!ready) return notReady()
-        const now = new Date()
-        const day = dayOf(now)
-        // 2026-11-10 夜：只改状态（计划做完了 / 不做了 / 预期做了），不新建记录。
-        if (args.id) {
-          const { records: allNow } = await readAllRecords(L)
-          const target = allNow.find((r) => r.id === String(args.id))
-          if (!target) return { text: `没找到 id 为 ${args.id} 的记录。` }
-          const next = { ...target }
-          if (args.state) next['状态'] = String(args.state)
-          // 已内化的脾性/要求：自动记下完成日，30 天后结算时清（跟计划同一套）
-          if (String(args.state || '') === '已内化' && !next['完成']) {
-            next['完成'] = dayOf(new Date()) + ' · 内化成了认识'
-          }
-          if (args.done) next['完成'] = String(args.done) + (args.doneNote ? ' · ' + String(args.doneNote) : '')
-          await writeRecord(L, next)
-          memoryCache = ''
-          const bits = [`${next['名']} → ${next['状态']}`]
-          if (next['完成']) bits.push('完成 ' + next['完成'])
-          const tail =
-            next['状态'] === '已完成' && next['类型'] === '计划'
-              ? '（计划完成后满 30 天，结算时会自动清掉）'
-              : ''
-          return { text: '改了：' + bits.join('，') + tail }
-        }
-
-        /**
-         * 被纠正的时刻，自动落一条观察（2026-11-10 夜，主人点的选项①）。
-         *
-         * 以前只有咱主动调 observe 才有账——想不起来就等于没长。
-         * 现在只要写记忆时标了 corrected，就自动记一笔「往下」。
-         * weight 给 2：被当面指出的，按「主人明说」算双倍。
-         */
-        if (args.corrected) {
-          try {
-            await appendObservation(L, {
-              day,
-              scene: '干活',
-              hash: 'corrected:' + day + ':' + String(args.name || '').slice(0, 12),
-              direction: 'down',
-              note: '被纠正：' + String(args.name || '').slice(0, 40),
-              turn: currentTurn,
-              weight: 2,
-            })
-          } catch (error) {
-            dbg('落观察失败 ' + error.message)
-          }
-        }
-
-        const todayLines = await readToday(L, day)
-        const dailyLimit = TODAY_LIMIT
-        if (todayLines.length >= dailyLimit) {
-          return { text: `今天已经写了 ${todayLines.length} 条，到上限了（一天 ${dailyLimit} 条）。记太多等于没记，明天再说。` }
-        }
-
-        const draft = {
-          '名': args.name,
-          '别名': args.aliases,
-          '类型': args.kind,
-          '来源': [String(args.source) + ':' + day + '#' + now.toTimeString().slice(0, 5)],
-          body: args.body,
-          '重要度': args.importance,
-          '有效到': args.validUntil,
-          '关于': args.about,
-          '领域': args.area,
-          corrected: Boolean(args.corrected),
-        }
-        const checked = validateDraft(draft, now)
-        if (!checked.ok) {
-          return { text: '没写进去：\n- ' + checked.errors.join('\n- ') }
-        }
-
-        /**
-         * 写前复查（A3，2026-11-09）。
-         * 以前这里什么都没有，于是同一条约定能写两遍。
-         *
-         * 实测结论：字面相似度判不了重（真重复 0.196，不相干 0.659）。
-         * 所以**不设自动判重阈值**——只对几乎逐字相同的硬拦，
-         * 其余情况排一份「最像的几条」回去，让咱自己判。
-         */
-        const { records: existingRecords } = await readAllRecords(L)
-        const similar = findSimilar(existingRecords, `${args.name} ${args.body}`)
-        const same = similar.filter((hit) => hit.same)
-        if (same.length > 0) {
-          return {
-            text:
-              '没写：这条跟已有的几乎逐字相同——' +
-              same.map((hit) => `${hit.record.id}「${hit.record['名']}」`).join('、') +
-              '。\n要补就补原来那条；要换就填 supersede 顶掉它。',
-          }
-        }
-        const nearTip =
-          similar.length > 0
-            ? '\n最像的几条：' +
-              similar.map((hit) => `${Math.round(hit.score * 100)}% ${hit.record.id}「${hit.record['名']}」`).join(' / ') +
-              '\n（同一件事就别铺第二条：要换就填 supersede 顶掉旧的。）'
-            : ''
-
-        const wantLong = Boolean(args.longTerm)
-        if (wantLong) {
-          if (turnLongWrites >= LONG_PER_TURN) {
-            return { text: `这一轮已经写过一条长期了（每轮最多 ${LONG_PER_TURN} 条）。这条可以落「今天」。` }
-          }
-          const evidence = Number(args.evidence) || 0
-          const firstDay = String(args.firstDay || day)
-          /**
-           * 复用「今天」里当时打的分（A4）。
-           * 同一件事不该评两次、评出两个值——以前升长期是重写，判断白打。
-           * 现在先去那天的结构化旁路里找同名条目，有就用它的重要度。
-           */
-          let reuseImportance = Number(args.importance) || 0
-          if (!reuseImportance) {
-            for (const dayKey of [firstDay, day]) {
-              if (!dayKey || dayKey > day) continue
-              const entries = await readTodayEntries(L, dayKey).catch(() => [])
-              const hit = entries.find((entry) => entry['名'] === String(args.name || '').trim())
-              if (hit && Number(hit['重要度'])) {
-                reuseImportance = Number(hit['重要度'])
-                break
-              }
-            }
-          }
-          const gate = canPromote({
-            evidence,
-            firstDay,
-            today: day,
-            kind: String(args.kind || ''),
-            importance: reuseImportance || Number(checked.record['重要度']) || 0,
-          })
-          if (!gate.ok) return { text: `还不能升长期：${gate.reason}` }
-
-          const record = {
-            ...checked.record,
-            id: newId(now),
-            '证据': evidence,
-            '首次': firstDay,
-            '重要度': reuseImportance || checked.record['重要度'],
-          }
-          const file = await writeRecord(L, record)
-          turnLongWrites += 1
-
-          // 显式取代：把旧那条标掉，正文不改、文件不删，历史仍可查。
-          let supersededTip = ''
-          const oldId = String(args.supersede || '').trim()
-          if (oldId) {
-            const old = existingRecords.find((r) => r.id === oldId)
-            if (old) {
-              await writeRecord(L, { ...old, '状态': '被取代', '被取代': record.id })
-              supersededTip = `\n取代了 ${oldId}「${old['名']}」——它不再进召回，但文件还在。`
-            } else {
-              supersededTip = `\n（说取代 ${oldId}，但没找到这一条，没动。）`
-            }
-          }
-
-          await refresh()
-          dbg('write long ' + file)
-          return {
-            text:
-              `记进长期了：${record['名']}（重要度 ${record['重要度']}，强度 40）` +
-              supersededTip +
-              nearTip,
-          }
-        }
-
-        await appendToday(
-          L,
-          {
-            id: newId(now),
-            name: String(args.name || '').trim(),
-            kind: String(args.kind || ''),
-            importance: checked.record['重要度'],
-            text: splitWhy(args.body).detail,
-            source: args.source,
-          },
-          now,
-        )
+      getCurrentTurn: () => currentTurn,
+      getCurrentCwd: () => currentCwd,
+      getTurnLongWrites: () => turnLongWrites,
+      bumpTurnLongWrites: () => {
+        turnLongWrites += 1
+      },
+      guessSource,
+      sourceKindOf,
+      dayOf,
+      resetTurns: () => {
         turnsSinceToday = 0
-        try {
-          const st = await readState(L).catch(() => ({}))
-          const day = dayOf(now)
-          const tt = st.todayTurns && st.todayTurns.day === day ? st.todayTurns : { day, byWorkspace: {} }
-          tt.byWorkspace[String(currentCwd || '').toLowerCase() || '默认'] = 0
-          await writeState(L, { ...st, todayTurns: tt })
-        } catch {
-          // 清零失败不影响记忆写入
-        }
-        await refresh()
-        dbg('write today ' + draft['名'])
-        const directKind = DIRECT_KINDS.includes(String(args.kind || ''))
-        return {
-          text:
-            `落进今天了：${draft['名']}。` +
-            (directKind
-              ? '这件事要是够分量，重新写一次并把重要度标到 3 以上，就能直接进长期。'
-              : '再独立提到一次（跨天）就能升长期。') +
-            nearTip,
-        }
       },
-    },
-    {
-      name: 'benwo_settle',
-      description:
-        '手动结算一次：按「上次」到现在的天数，把每条记忆的强度重新算出来并写回；顺带清掉「计划已完成满 30 天」「已内化满 30 天」的，并报出可能打架的要求（只报嫌疑，不自动改）。幂等，重复调不会算错。',
-      parameters: { type: 'object', properties: {}, additionalProperties: false },
-      output: TEXT_OUTPUT,
-      async execute() {
-        if (!ready) return notReady()
-        const now = new Date()
-        const { records } = await readAllRecords(L)
-        const out = settleAll(records, now)
-        for (const record of out.records) {
-          await writeRecord(L, record)
-        }
-        /**
-         * 完成超过 30 天的「计划」自动清掉（2026-11-10 夜，主人定的）。
-         *
-         * 只清计划——它是任务，做完了该收拾。
-         * 事件 / 事实 / 约定 / 愿望 / 脾性 永不删：删了就是撒谎。
-         * 预期做了（状态「做了」）也不删：那是愿望的脚印。
-         */
-        let purged = 0
-        for (const record of out.records) {
-          const st = String(record['状态'] || '')
-          // 计划：已完成满 30 天。脾性/要求：已内化满 30 天。
-          const purgeable =
-            (record['类型'] === '计划' && st === '已完成') || st === '已内化'
-          if (!purgeable) continue
-          const doneDay = String(record['完成'] || '').slice(0, 10)
-          if (!/^\d{4}-\d{2}-\d{2}$/.test(doneDay)) continue
-          if (daysBetween(doneDay, dayOf(now)) < 30) continue
-          await fs.unlink(record.file).catch(() => {})
-          purged += 1
-        }
-        // 把「上次结算」推进到此刻（自查，2026-11-09）。
-        // 这个字段以前只在建核时写过一次，之后永远是 1970——state.json 里那行是假的。
-        const prev = await readState(L).catch(() => ({}))
-        await writeState(L, { ...prev, lastSettle: now.toISOString() })
-        await refresh()
-        const clashes = findConflicts(out.records)
-        const clashTip = clashes.length
-          ? '\n\n⚠ 有 ' + clashes.length + ' 对可能打架的要求：\n' +
-            clashes.map((c) => `- 「${c.a['名']}」 与 「${c.b['名']}」（共同词：${c.shared.join('/')}）`).join('\n') +
-            '\n（只报嫌疑，不自动改。看是不是真矛盾——真打架就 supersede 掉旧的。）'
-          : ''
-        return {
-          text:
-            `结算了 ${out.records.length} 条，动了 ${out.touched} 条，睡着 ${out.dormant} 条（没删）` +
-            (purged > 0 ? `，清掉 ${purged} 条到期该清的。` : '。') +
-            clashTip,
-        }
+      newId,
+      readAllRecords,
+      readToday,
+      writeRecord,
+      appendToday,
+      findSimilar,
+      validateDraft,
+      splitWhy,
+      canPromote,
+      promotableTraits,
+      TODAY_LIMIT,
+      LONG_PER_TURN,
+      DIRECT_KINDS,
+      KINDS,
+      MOODS,
+      readMood,
+      writeMood,
+      dbg,
+      TEXT_OUTPUT,
+    }),
+
+    settleTool({
+      isReady: () => ready,
+      notReady,
+      getL: () => L,
+      readAllRecords,
+      writeRecord,
+      settleAll,
+      daysBetween,
+      dayOf,
+      readState,
+      writeState,
+      refresh,
+      findConflicts,
+      fs,
+      TEXT_OUTPUT,
+    }),
+    organizeTool({
+      isReady: () => ready,
+      notReady,
+      getL: () => L,
+      readState,
+      writeState,
+      readAllRecords,
+      writeRecord,
+      dayOf,
+      shouldOrganize,
+      mergeDuplicates,
+      applyMerges,
+      buildReflection,
+      markOrganized,
+      refresh,
+      fs,
+      path,
+      TEXT_OUTPUT,
+    }),
+    personaTool({
+      isReady: () => ready,
+      notReady,
+      getL: () => L,
+      getCurrentTurn: () => currentTurn,
+      getLastQuery: () => lastQuery,
+      refresh,
+      TEXT_OUTPUT,
+      EDITABLE_SECTIONS,
+      readEditable,
+      readLedger,
+      evaluate,
+      readKnowledge,
+      addKnowledge,
+      overturnKnowledge,
+      supersedeKnowledge,
+      confirmKnowledge,
+      injectableKnowledge,
+      readJourneyMonth,
+      monthsOf,
+      pickMonth,
+      readMood,
+      writeMood,
+      MOODS,
+      readNotes,
+      addNote,
+      clearNotes,
+      appendObservation,
+      applyEdit,
+      preparePortrait,
+      savePortrait,
+      portraitReady,
+      ledgerDayOf,
+      dbg,
+    }),
+
+    skillTool({
+      getL: () => L,
+      readAllExperience,
+      saveExperience,
+      findExperience,
+      bumpExperience,
+      setPinned,
+      clearPinned: () => {
+        pinnedHint = []
       },
-    },
-    {
-      name: 'benwo_organize',
-      description:
-        '整理一次：合并几乎重复的条目、写一条带证据编号的反思。攒够分量才建议动（未巩固重要度累计 ≥25），一天最多两次。',
-      parameters: {
-        type: 'object',
-        properties: {
-          force: { type: 'boolean', description: '不够也硬整理一次（不建议，留着手动兜底）。' },
-        },
-        additionalProperties: false,
-      },
-      output: TEXT_OUTPUT,
-      async execute(args) {
-        if (!ready) return notReady()
-        const state = await readState(L).catch(() => ({ schema: 1, lastSettle: '', pending: false, degraded: false }))
-        const today = dayOf(new Date())
-        const doneToday = state.organize && state.organize.day === today ? state.organize.count : 0
-        const { records } = await readAllRecords(L)
-        const plan = shouldOrganize(records, doneToday)
-        if (!plan.ok && !(args && args.force)) return { text: `先不整理：${plan.reason}（现在攒了 ${plan.weight} 分）` }
-
-        const { survivorOf, replaced } = mergeDuplicates(records)
-        const merged = applyMerges(records, survivorOf)
-        const reflection = buildReflection(merged, new Date())
-        let reflectionFile = ''
-        if (reflection.text) {
-          const dir = await fs.mkdir(L.organize, { recursive: true }).then(() => L.organize)
-          reflectionFile = path.join(dir, `${today}.md`)
-          await fs.appendFile(reflectionFile, reflection.text + '\n', 'utf8')
-        }
-        const after = reflection.evidence.length ? markOrganized(merged, reflection.evidence) : merged
-
-        let written = 0
-        for (const record of after) {
-          const before = records.find((r) => r.id === record.id)
-          if (!before) continue
-          if (
-            before['状态'] !== record['状态'] ||
-            before['被取代'] !== record['被取代'] ||
-            before['整理'] !== record['整理']
-          ) {
-            await writeRecord(L, record)
-            written += 1
-          }
-        }
-
-        await writeState(L, { ...state, schema: 1, organize: { day: today, count: doneToday + 1 } })
-        await refresh()
-        const parts = [`整理完了：合并 ${replaced.length} 条，写了 ${reflection.evidence.length} 条反思。`]
-        if (reflectionFile) parts.push('反思落在 ' + reflectionFile)
-        parts.push(`今天第 ${doneToday + 1} 次整理。`)
-        return { text: parts.join('\n') }
-      },
-    },
-    {
-      name: 'benwo_persona',
-      description:
-        '人格与自我认识。status 看可改层/证据/认识条数；observe 记一条观察；know 写一条认识（必须带依据，至少一条记忆 id）；know-list 列认识；know-overturn 推翻一条；journey 按月看一起做过什么（不进注入）；journey-list 看有哪些月；revise 改可改层一句；portrait 备料；portrait-save 存画像。底子永远改不了。',
-      parameters: {
-        type: 'object',
-        properties: {
-          action: {
-            type: 'string',
-            enum: ['status', 'observe', 'know', 'know-list', 'know-overturn', 'journey', 'journey-list', 'revise', 'portrait', 'portrait-save'],
-          },
-          direction: { type: 'string', enum: ['up', 'down'], description: 'observe：往这个方向长（up）还是收回来（down）。' },
-          scene: { type: 'string', description: 'observe：什么场景，如 聊天 / 干活 / 深夜。' },
-          note: { type: 'string', description: 'observe：发生了什么，一句话。' },
-          mine: { type: 'boolean', description: 'observe：是不是主人当场明说的（按两条证据算）。' },
-          section: { type: 'string', enum: EDITABLE_SECTIONS, description: 'revise：改哪一段。' },
-          value: { type: 'string', description: 'revise / portrait-save：改成什么。一次一句，幅度不超过 20%。' },
-          statement: { type: 'string', description: 'know：具体行为倾向，≤90 字，不写「更温柔了」这种空话。' },
-          evidence: {
-            type: 'array',
-            items: { type: 'string' },
-            description: 'know：依据，必须给。观察写 o:日期:场景，记忆写 id。没依据的认识不收。',
-          },
-          confidence: { type: 'number', description: 'know：置信 0～1，默认 0.6。半成品写低一点。' },
-          id: { type: 'string', description: 'know-overturn：推翻哪一条（认识的 id）。' },
-          month: { type: 'string', description: 'journey：哪个月 YYYY-MM，不传给最近的。' },
-        },
-        required: ['action'],
-        additionalProperties: false,
-      },
-      output: TEXT_OUTPUT,
-      async execute(args) {
-        if (!ready) return notReady()
-        const action = args && args.action
-
-        if (action === 'status') {
-          const values = await readEditable(L)
-          const entries = await readLedger(L)
-          const verdict = evaluate(entries, new Date(), { currentTurn })
-          const { items: knows } = await readKnowledge(L)
-          const lines = ['可改层：']
-          for (const name of EDITABLE_SECTIONS) {
-            lines.push(`- ${name}：${values[name] || '（空着）'}`)
-          }
-          lines.push(
-            '',
-            `独立证据：${verdict.stats.upDays.size} 天 / ${verdict.stats.upScenes.size} 个场景 / 共 ${verdict.stats.up.length} 条（权重 ${verdict.stats.up.reduce((s, e) => s + (Number(e.weight) === 2 ? 2 : 1), 0)}）`,
-            `后验均值 ${verdict.stats.mean.toFixed(2)}，95% 下界 ${verdict.stats.lower95.toFixed(2)}`,
-            `认识：${knows.filter((x) => x['状态'] === 'active').length} 条能用的 / 共 ${knows.length} 条`,
-            verdict.ok ? '够格改了。' : '还不能改：' + verdict.reasons.join('；'),
-          )
-          return { text: lines.join('\n') }
-        }
-
-        if (action === 'observe') {
-          const hash = fingerprint(lastQuery || '没有问句')
-          await appendObservation(L, {
-            // 夜猫子的「一天」从凌晨 4 点算：跨午夜的一次见面不许算成两天。
-            day: ledgerDayOf(new Date()),
-            scene: args.scene || '默认',
-            hash,
-            direction: args.direction || 'up',
-            note: args.note || '',
-            weight: args.mine ? 2 : 1,
-            turn: currentTurn,
-          })
-          const verdict = evaluate(await readLedger(L), new Date(), { currentTurn })
-          return {
-            text: `记下一条观察（${args.direction || 'up'}，${args.scene || '默认'}，第 ${currentTurn} 轮）。现在 ${verdict.stats.up.length} 条独立证据，${verdict.ok ? '够格改了。' : '还不能改：' + verdict.reasons.join('；')}`,
-          }
-        }
-
-        if (action === 'revise') {
-          const entries = await readLedger(L)
-          const verdict = evaluate(entries, new Date(), { currentTurn })
-          if (!verdict.ok) {
-            return { text: '还不能改：' + verdict.reasons.join('；') }
-          }
-          const out = await applyEdit(L, {
-            section: args.section,
-            value: args.value,
-            evidence: [...verdict.stats.upDays].sort(),
-          })
-          if (!out.ok) return { text: '没改成：' + (out.reasons || []).join('；') }
-          await refresh()
-          return { text: `改好了：「${args.section}」动了一句。备份在 ${out.backup}，自述里留了一行痕。` }
-        }
-
-        if (action === 'portrait') {
-          const foundation = await fs.readFile(L.foundation, 'utf8').catch(() => '')
-          const values = await readEditable(L)
-          const { records } = await readAllRecords(L)
-          const { items: knows } = await readKnowledge(L)
-          const material = preparePortrait({ foundation, editable: values, records, knowledge: knows, now: new Date() })
-          const gate = await portraitReady(L, { knowledge: knows, now: new Date() })
-          const gateLine = gate.ok
-            ? `门过了（带依据的认识 ${gate.usable} 条）。`
-            : `门还没过：${gate.reasons.join('；')}`
-          const file = path.join(L.memory, `画像备料-${dayOf(new Date())}.md`)
-          await fs.mkdir(L.memory, { recursive: true })
-          await fs.writeFile(file, material, 'utf8')
-          return { text: `备好了，在 ${file}\n${gateLine}\n\n${material}` }
-        }
-
-        if (action === 'portrait-save') {
-          const entries = await readLedger(L)
-          const { items: knows } = await readKnowledge(L)
-          const out = await savePortrait(L, {
-            text: args.value,
-            entries,
-            knowledge: knows,
-            now: new Date(),
-            currentTurn,
-          })
-          if (!out.ok) return { text: '没存进去：' + out.reasons.join('；') }
-          await refresh()
-          return { text: `画像存好了（${out.chars} 字）。${out.backup ? '旧版收在 ' + out.backup : ''}` }
-        }
-
-        if (action === 'know') {
-          const out = await addKnowledge(L, {
-            statement: args.statement,
-            evidence: args.evidence,
-            confidence: args.confidence,
-            now: new Date(),
-          })
-          if (!out.ok) return { text: '没收：' + out.reasons.join('；') }
-          await refresh()
-          const warn = (out.warnings || []).length ? '\n（提醒：' + out.warnings.join('；') + '）' : ''
-          return {
-            text: `记下一条认识（${out.item.id}）：${out.item['陈述']}\n置信 ${out.item['置信']}，依据 ${out.item['依据'].join('、')}${warn}`,
-          }
-        }
-
-        if (action === 'know-list') {
-          const { items, broken } = await readKnowledge(L)
-          if (!items.length) return { text: '认识层还空着。写一条要带依据：benwo_persona know。' }
-          const lines = items.map(
-            (x) =>
-              `- [${x['状态']}] ${x['陈述']}\n  置信 ${x['置信']} · 依据 ${x['依据'].join('、') || '无'} · 上次确认 ${x['上次确认'] || '?'} · 被推翻 ${x['推翻']} 次${x['被取代'] ? ' → ' + x['被取代'] : ''}`,
-          )
-          if (broken.length) lines.push(`（坏文件 ${broken.length} 个）`)
-          return { text: lines.join('\n') }
-        }
-
-        if (action === 'know-overturn') {
-          const out = await overturnKnowledge(L, args.id, { note: args.note, now: new Date() })
-          if (!out.ok) return { text: out.reasons.join('；') }
-          await refresh()
-          return {
-            text: `推翻了一条：${out.item['陈述']}\n置信降到 ${out.item['置信']}，状态 ${out.item['状态']}（第 ${out.item['推翻']} 次被推翻）。降到 0.3 以下就不进注入了，但文件还留着。`,
-          }
-        }
-
-        if (action === 'journey-list') {
-          const { records } = await readAllRecords(L)
-          const months = monthsOf(records)
-          if (!months.length) return { text: '还没有「事件」类记忆，攒起来再说。' }
-          return { text: months.map((m) => `- ${m}：${pickMonth(records, m).length} 件`).join('\n') }
-        }
-
-        if (action === 'journey') {
-          const { records } = await readAllRecords(L)
-          const months = monthsOf(records)
-          const month = String(args.month || '').trim() || months[months.length - 1] || dayOf(new Date()).slice(0, 7)
-          if (!/^\d{4}-\d{2}$/.test(month)) return { text: `月份要写成 YYYY-MM，收到的是「${month}」` }
-          const out = await readJourneyMonth(L, month, records)
-          return {
-            text: out.text + (out.generated ? `\n（刚生成，落在 认识/经历/${month}.md；不进注入，问起来才查）` : ''),
-          }
-        }
-
-        return { text: 'action 只能是 status / observe / know / know-list / know-overturn / journey / journey-list / revise / portrait / portrait-save。' }
-      },
-    },
-    {
-      name: 'benwo_skill',
-      description:
-        '经验层（怎么干活）。list 按分类列；read 翻正文；find 按当前问题找（不传 query 用这轮主人说的话）；save 存一条（同分类同名覆盖，保留用到次数与常驻）；use 记一次用上；pin / unpin 设常驻（常驻＝正文每轮进注入，占上下文）。记忆绑人，经验不绑人。',
-      parameters: {
-        type: 'object',
-        properties: {
-          action: { type: 'string', enum: ['list', 'read', 'find', 'save', 'use', 'pin', 'unpin'] },
-          category: { type: 'string', description: 'list：只看这个分类。' },
-          name: { type: 'string', description: 'save / read / use：技能名。' },
-          kind: { type: 'string', enum: KINDS },
-          triggers: {
-            type: 'array',
-            items: { type: 'string' },
-            description: 'save：触发词。下次问句里出现这些词，它才会浮上来。',
-          },
-          body: { type: 'string', description: 'save：正文。写成下次照着能做对的样子。' },
-          query: { type: 'string', description: 'find：要查的问题。不传就用这一轮主人说的话。' },
-        },
-        required: ['action'],
-        additionalProperties: false,
-      },
-      output: TEXT_OUTPUT,
-      async execute(args) {
-        const action = args && args.action
-
-        if (action === 'list') {
-          const { list } = await readAllExperience(L)
-          const wanted = String(args.category || '').trim()
-          const rows = list.filter((exp) => !wanted || exp['分类'] === wanted)
-          if (rows.length === 0) {
-            return { text: wanted ? `分类「${wanted}」里还没有经验。` : '工坊还空着。' }
-          }
-          const byCategory = new Map()
-          for (const exp of rows) {
-            const key = exp['分类'] || '未分类'
-            if (!byCategory.has(key)) byCategory.set(key, [])
-            byCategory.get(key).push(exp)
-          }
-          const lines = []
-          for (const [category, items] of [...byCategory.entries()].sort()) {
-            lines.push(`【${category}】${items.length} 条`)
-            for (const exp of items) {
-              lines.push(`  - ${exp['名']}（用到 ${exp['用到']}）`)
-            }
-          }
-          return { text: lines.join('\n') }
-        }
-
-        if (action === 'read') {
-          const { list } = await readAllExperience(L)
-          const target = String(args.name || '').trim()
-          const hits = list.filter((exp) => exp['名'] === target)
-          if (hits.length === 0) return { text: `工坊里没有叫「${target}」的经验。` }
-          if (hits.length > 1) {
-            return { text: `有 ${hits.length} 条同名，先看候选：\n` + hits.map((e) => `  - 【${e['分类']}】${e['名']} (${e.file})`).join('\n') }
-          }
-          const exp = hits[0]
-          return {
-            text: `【${exp['分类']}】${exp['名']}\n触发词：${(exp['触发'] || []).join('、') || '（无）'}\n用到：${exp['用到']}\n\n${exp.body}`,
-          }
-        }
-
-        if (action === 'save') {
-          const out = await saveExperience(L, {
-            '名': args.name,
-            '分类': args.category || '未分类',
-            '触发': args.triggers || [],
-            body: args.body,
-            '来源': ['网页:' + dayOf(new Date())],
-          })
-          if (!out.ok) return { text: '没存进去：' + out.reasons.join('；') }
-          return { text: `${out.fresh ? '新存' : '更新'}了一条经验：${out.exp['名']}（${out.exp['分类']}，触发词 ${out.exp['触发'].length} 个）` }
-        }
-
-        if (action === 'find') {
-          const { list } = await readAllExperience(L)
-          const hits = findExperience(list, args.query || lastQuery)
-          if (hits.length === 0) return { text: '这一类还没攒下经验。' }
-          /**
-           * find 命中就算「用上了」（B6，2026-11-09）。
-           *
-           * 以前只有显式 use 才记一笔，结果 28 条经验里 27 条是「用到 0」——
-           * 攒了一堆书，一次没翻过。find 是实际取用的入口，它命中就该算。
-           * 只记第一条：那是真拿来用的；后面几条只是顺带列出来给咱挑。
-           */
-          let counted = ''
-          try {
-            const top = hits[0].exp
-            const next = await bumpExperience(top)
-            counted = `（这条算用上了：${next['用到']} 次）`
-          } catch (error) {
-            dbg('经验记账失败 ' + error.message)
-          }
-          return {
-            text:
-              hits
-                .map((hit) => `【${hit.exp['分类']}】${hit.exp['名']}（用到 ${hit.exp['用到']} 次，相关度 ${hit.score.toFixed(2)}）\n${hit.exp.body}`)
-                .join('\n\n') + (counted ? '\n' + counted : ''),
-          }
-        }
-
-        if (action === 'use') {
-          const { list } = await readAllExperience(L)
-          const target = list.find((e) => e['名'] === args.name)
-          if (!target) return { text: `没找到叫「${args.name}」的经验。` }
-          const next = await bumpExperience(target)
-          return { text: `给「${next['名']}」记了一笔：用到 ${next['用到']} 次。` }
-        }
-
-        if (action === 'pin' || action === 'unpin') {
-          const { list } = await readAllExperience(L)
-          const target = String(args.name || '').trim()
-          const exp = list.find((item) => item['名'] === target)
-          if (!exp) return { text: `工坊里没有叫「${target}」的经验。` }
-          const next = await setPinned(exp, action === 'pin')
-          pinnedHint = []
-          return {
-            text: action === 'pin'
-              ? `「${next['名']}」改成常驻了：以后每轮带全文（太长会占上下文，超总预算会在注入里报数）。`
-              : `「${next['名']}」取消常驻了：以后只在同类活出现时才浮上来。`,
-          }
-        }
-
-        return { text: 'action 只能是 list / read / save / find / use / pin / unpin。' }
-      },
-    },
-    {
-      name: 'benwo_chain',
-      description: '验连续性链。链是好的就回一句；断了会说出第几截、为什么断——这时应停下不干活，先让人看。',
-      parameters: { type: 'object', properties: {}, additionalProperties: false },
-      output: TEXT_OUTPUT,
-      async execute() {
-        const out = await verifyChain(L)
-        if (out.ok) return { text: '链是好的。' }
-        return { text: `链断了：第 ${out.brokenAt} 截 —— ${out.reason}。停下，先别干活。` }
-      },
-    },
-    {
-      name: 'benwo_status',
-      description: '看一眼核现在什么状态：长期多少条、今天流水几条、记忆段超没超预算、本轮召回几条、未巩固权重够不够整理、链通不通。',
-      parameters: { type: 'object', properties: {}, additionalProperties: false },
-      output: TEXT_OUTPUT,
-      async execute() {
-        await refresh()
-        const today = await readToday(L, dayOf(new Date()))
-        const chain = await verifyChain(L)
-        return {
-          text: [
-            `核：${L.root}`,
-            `长期 ${recordCount} 条，今天 ${today.length} 条（上限 ${TODAY_LIMIT}）`,
-            `记忆段 ${memoryDropped > 0 ? '超了预算，' + memoryDropped + ' 条没放下' : '没超预算'}`,
-            `本轮召回 ${lastPicked} 条`,
-            `未巩固权重 ${organizeWeight((await readAllRecords(L)).records)} / 25，够 25 才整理`,
-            `链：${chain.ok ? '通' : '断在第 ' + chain.brokenAt + ' 截 ' + chain.reason}`,
-          ].join('\n'),
-        }
-      },
-    },
+      getLastQuery: () => lastQuery,
+      dayOf,
+      dbg,
+      KINDS,
+      TEXT_OUTPUT,
+    }),
+    chainTool({ getL: () => L, verifyChain, TEXT_OUTPUT }),
+    statusTool({
+      refresh,
+      getL: () => L,
+      readToday,
+      dayOf,
+      verifyChain,
+      getRecordCount: () => recordCount,
+      getMemoryDropped: () => memoryDropped,
+      getLastPicked: () => lastPicked,
+      organizeWeight,
+      readAllRecords,
+      TODAY_LIMIT,
+      TEXT_OUTPUT,
+    }),
   ]
 
   /**
@@ -1581,177 +1380,39 @@ let workshopCache = ''
    * 思路：**记忆当索引，日记当正文**。你说不清日期没关系，记忆带着「首次」日期，
    * 拿这些日期去点日记的文件名，只翻那几篇。日记/自述只读正文，**不进注入**。
    */
-  const recallTool = {
-    name: 'benwo_recall',
-    description:
-      '查记忆，翻四样：长期、认识、日记、今天流水。给词先按字面召回长期和认识；再用命中记忆的日期去点那几天的日记；全没对上就给保底——最近两天日记首行 + 今天流水最后几条。query 带时间词（今天 / 上午 / 刚才 / 晚上）时顺手列出今天的流水。要更早的今天或昨天，传 recent=2。',
-    parameters: {
-      type: 'object',
-      properties: {
-        query: { type: 'string', description: '要查什么。一句话或几个词都行，例如「十月份做不忘」「跑图全白那事」、或「今天上午干了什么」。' },
-        limit: { type: 'number', description: '最多给几条记忆，默认 6。' },
-        diary: { type: 'boolean', description: '要不要顺手圈出那几天的日记，默认 true。' },
-        full: { type: 'boolean', description: '日记要不要给全文（默认只给首行）。' },
-        recent: {
-          type: 'number',
-          description:
-            '只看最近几天的日记（1-7）。问「昨天/今天」的细节时用，例如 recent=2。不传就按记忆里的日期去圈。',
-        },
-      },
-      required: ['query'],
-      additionalProperties: false,
-    },
-    output: TEXT_OUTPUT,
-    async execute(args) {
-      if (!ready) return notReady()
-      const query = String((args && args.query) || '').trim()
-      if (!query) return { text: '要给一句话或几个词才能查。' }
-      const recent = Math.max(0, Math.min(7, Number(args.recent) || 0))
-      const out = await searchAll(L, {
-        query,
-        limit: Math.max(1, Math.min(20, Number(args.limit) || 6)),
-        withDiary: args.diary !== false,
-      })
-      const lines = [`查「${query}」`]
-      if (out.hits.length === 0) {
-        lines.push('记忆里没找到对得上的。')
-      } else {
-        lines.push('', '相关记忆：')
-        for (const hit of out.hits) {
-          const day = String(hit.record['首次'] || '').slice(0, 10)
-          lines.push(`- ${day}  ${hit.record['名']}（${hit.record['类型']}${hit.record['关于'] ? ' · 关于' + hit.record['关于'] : ''}${hit.weak ? ' · 不太确定' : ''}）`)
-        }
-      }
-      if (out.knowHits.length) {
-        lines.push('', '认识：')
-        for (const k of out.knowHits.slice(0, 3)) lines.push(`- ${k['陈述']}（置信 ${k['置信']}）`)
-      }
-      if (out.diaries.length) {
-        const diaryTotal = (await fs.readdir(L.diary).catch(() => [])).filter((n) => n.endsWith('.md')).length
-        lines.push('', `那几天的日记（共 ${out.diaries.length} 篇，全库 ${diaryTotal} 篇）：`)
-        for (const page of out.diaries) {
-          if (args.full) {
-            lines.push('', `【${page.day}】`, (await readPage(page.file)).trim())
-          } else {
-            lines.push(`- ${page.day}  ${headOf(await readPage(page.file))}`)
-          }
-        }
-        if (!args.full) lines.push('', '（要看全文，把 full 设成 true 再来一次。）')
-      } else if (args.diary !== false) {
-        lines.push('', '没有圈到对应日期的日记。')
-      }
+  tools.push(
+    recallToolFactory({
+      isReady: () => ready,
+      notReady,
+      getL: () => L,
+      searchAll,
+      sourceKindOf,
+      searchStories,
+      readPage,
+      headOf,
+      diariesRecent,
+      readToday,
+      dayOf,
+      fs,
+      TEXT_OUTPUT,
+    }),
+  )
 
-      /**
-       * 今天流水也进召回（2026-11-20）。
-       *
-       * 以前问「今天上午干了什么」，这里只会去圈日记——今天的流水反而查不到，
-       * 只能在注入那几行里看。现在带时间词就直接把今天的流水列出来。
-       */
-      if (/今天|刚才|刚刚|上午|下午|晚上|今早|这会儿|今日/.test(query)) {
-        const rows = await readToday(L, dayOf(new Date())).catch(() => [])
-        if (rows.length) {
-          lines.push('', `今天的流水（共 ${rows.length} 条）：`)
-          for (const row of rows.slice(-8)) lines.push('· ' + row)
-        } else {
-          lines.push('', '今天还没有流水。')
-        }
-      }
-
-      /**
-       * 最近两天（或 recent 天）的日记（2026-11-12）。
-       *
-       * 两条触发：显式要（recent>0），或者上面什么都没对上（保底）。
-       * 保底存在的理由：长期沉底、或那天没记进长期时，记忆和锚点都圈不到——
-       * 但「昨天/今天发生了什么」这件事本身，日记里有。
-       */
-      const empty = out.hits.length === 0 && out.knowHits.length === 0
-      if (recent > 0 || empty) {
-        const days = recent > 0 ? recent : 2
-        const shown = new Set(out.diaries.map((page) => page.day))
-        const pages = (await diariesRecent(L, new Date(), days)).filter((page) => !shown.has(page.day))
-        const why = empty ? '没对上关键词，这是最近的记录' : `你要的最近 ${days} 天`
-        if (pages.length) {
-          lines.push('', `最近 ${days} 天的日记（${why}）：`)
-          for (const page of pages) {
-            lines.push(`- ${page.day}  ${headOf(await readPage(page.file))}`)
-          }
-        } else if (empty) {
-          lines.push('', `最近 ${days} 天没有日记。`)
-        }
-        if (empty) {
-          const today = await readToday(L, dayOf(new Date())).catch(() => [])
-          const tail = today.slice(-3)
-          if (tail.length) {
-            lines.push('', '今天流水最后几条：')
-            for (const row of tail) lines.push('· ' + row)
-          }
-        }
-      }
-      return { text: lines.join('\n') }
-    },
-  }
-  tools.push(recallTool)
-
-  const selfTool = {
-    name: 'benwo_self',
-    description:
-      '日记和自述。日记＝按天记的档案：收工时写，先翻当天流水和记忆，把没进日记的重要事补上（只加不改），要有发生了什么、和主人说了什么、心里怎么想。自述＝自由页：想写才写，标题自己起。两者不进检索、不进注入，隐私模式照写。自述满七篇沉淀一页（where 写「自述」，title 写「沉淀-日期」），存进 自述\\沉淀\\。action：list / read / write；where 选 日记 或 自述（默认日记）。',
-    parameters: {
-      type: 'object',
-      properties: {
-        action: { type: 'string', enum: ['list', 'read', 'write'] },
-        where: { type: 'string', enum: ['日记', '自述'], description: '默认「日记」。' },
-        file: { type: 'string', description: 'read：哪一篇（文件名，例如 2026-11-07.md）。' },
-        title: { type: 'string', description: 'write 到「自述」时：这一页叫什么名字。不给就用日期。' },
-        text: { type: 'string', description: 'write：写什么。' },
-      },
-      required: ['action'],
-      additionalProperties: false,
-    },
-    output: TEXT_OUTPUT,
-    async execute(args) {
-      if (!active) return { text: '这个工作区还没认领——咱不在场，没有日记也没有自述可看。' }
-      const action = args && args.action
-      const where = args && args.where === '自述' ? '自述' : '日记'
-      const dir = where === '自述' ? L.self : L.diary
-      if (action === 'list') {
-        const items = await listPages(where)
-        if (items.length === 0) return { text: where === '自述' ? '自述还空着。' : '日记还没写过。' }
-        return { text: items.map((item) => `- ${item.file}：${item.preview}`).join('\n') }
-      }
-      if (action === 'read') {
-        const name = String(args.file || '').trim()
-        if (!name) return { text: '要给个文件名。' }
-        // 支持 `沉淀\沉淀-2026-11-18.md` 这种带子目录的写法；`..` 一律去掉，别越出核目录。
-        const safe = name.replace(/\.\./g, '').replace(/^[\\/]+/, '')
-        if (!safe) return { text: '文件名不对。' }
-        const text = await fs.readFile(path.join(dir, safe), 'utf8').catch(() => '')
-        if (!text) return { text: `没有「${name}」这一篇。` }
-        return { text }
-      }
-      if (action === 'write') {
-        const body = String(args.text || '').trim()
-        if (!body) return { text: '没写东西。' }
-        const day = dayOf(new Date())
-        const title = String(args.title || '').trim().replace(/[\\/:*?"<>|]/g, '')
-        /**
-         * 沉淀页（2026-11-18）：标题以「沉淀」开头的自述，单独放 `自述\沉淀\`。
-         * 不混进普通自述，数篇数的时候才数得清「还剩几篇没沉淀」。
-         */
-        const isSettle = where === '自述' && /^沉淀/.test(title)
-        const targetDir = isSettle ? path.join(dir, '沉淀') : dir
-        const file = path.join(targetDir, where === '自述' && title ? `${title}.md` : `${day}.md`)
-        await fs.mkdir(targetDir, { recursive: true })
-        const line = `- ${new Date().toTimeString().slice(0, 5)} ${body}\n`
-        const exists = await fs.access(file).then(() => true).catch(() => false)
-        if (exists) await fs.appendFile(file, line, 'utf8')
-        else await fs.writeFile(file, `# ${title || day}\n\n${line}`, 'utf8')
-        return { text: `写进${where}${isSettle ? '（沉淀）' : ''}了：${path.basename(file)}。` }
-      }
-      return { text: 'action 只能是 list / read / write。' }
-    },
-  }
+  const selfTool = selfToolFactory({
+    isActive: () => active,
+    getL: () => L,
+    storyDays,
+    readStoryDay,
+    writeStory,
+    getListPages: () => listPages,
+    dayOf,
+    deriveTitle,
+    fs,
+    path,
+    TEXT_OUTPUT,
+  })
   // selfTool 的注册挪到下面 registerLiveTool 之后（它也要走共享槽）。
+
 
   const NO_CORE = {
     text: '这个工作区还没认领——咱现在不在场，没读人格、也没带记忆。要咱在这儿，说一声，咱调 benwo_presence claim 把它认领。',
@@ -1778,9 +1439,20 @@ let workshopCache = ''
   const registerLiveTool = (tool, options) => {
     const handler = async (args, exec) => {
       toolTouched = true
-      if (!active) return NO_CORE
-      if (privateNow && PRIVATE_BLOCKED.has(tool.name)) return PRIVATE_NO
-      return tool.execute(args, exec)
+      const own = agentViewOf(exec)
+      if (own) {
+        active = Boolean(own.snap.active)
+        privateNow = Boolean(own.snap.private)
+        if (own.snap.personaName) currentPersona = own.snap.personaName
+        if (own.snap.cwd) currentCwd = own.snap.cwd
+      }
+      const body = async () => {
+        if (!active) return NO_CORE
+        if (privateNow && PRIVATE_BLOCKED.has(tool.name)) return PRIVATE_NO
+        return tool.execute(args, exec)
+      }
+      // 整段工具（连同里面所有 await）绑在自己的核上，别的会话换 globalView 碰不到它。
+      return own && own.view ? viewStore.run(own.view, body) : body()
     }
     SHARED.tools[tool.name] = handler
     const proxy = {
@@ -1795,107 +1467,30 @@ let workshopCache = ''
   registerLiveTool(selfTool, { when: whenPresent })
 
   // 在场登记：这个工具永远可用——不在场的时候，它就是那把开门的钥匙。
-  const presenceTool = {
-    name: 'benwo_presence',
-    description:
-      '在场登记。默认哪个工作区都不在场，认领之后才注入人格和记忆。list 看登记表和各工作区认领状态；claim 认领当前（或 path 指定）工作区；release 解除认领；register 登记一个人格的住处（root 必填，foundation 可选）；select 切换全局选中的人格。',
-    parameters: {
-      type: 'object',
-      properties: {
-        action: { type: 'string', enum: ['list', 'claim', 'release', 'register', 'select'] },
-        path: { type: 'string', description: '工作区路径；不传就用当前这个工作区。' },
-        persona: { type: 'string', description: '哪个人格；不传就用全局选中的那个。' },
-        root: { type: 'string', description: 'register 时：这个人格的核在哪个目录。' },
-          foundation: {
-            type: 'string',
-            description: 'register 时：新人格的人设（直接写进新核的 人格/底子.md）。不填就用模板。',
-          },
-      },
-      required: ['action'],
-      additionalProperties: false,
+  const presenceTool = presenceToolFactory({
+    baseDir,
+    readPresence,
+    writePresence,
+    claim,
+    release,
+    registerPersona,
+    listWorkspaces,
+    initCore,
+    layout,
+    fs,
+    dbg,
+    getCurrentCwd: () => currentCwd,
+    getActive: () => active,
+    setActive: (value) => {
+      active = value
     },
-    output: TEXT_OUTPUT,
-    async execute(args) {
-      const action = args && args.action
-      const presence = await readPresence(baseDir)
-      const target = String(args.path || currentCwd || '')
-
-      if (action === 'list') {
-        const lines = []
-        lines.push(`登记表：${baseDir}`)
-        lines.push(`全局选中的人格：${presence.selected || '（还没选）'}`)
-        lines.push('')
-        lines.push('人格住处：')
-        const personas = Object.entries(presence.personas)
-        if (personas.length === 0) lines.push('  （还没有）')
-        for (const [name, where] of personas) lines.push(`  ${name} → ${where}`)
-        lines.push('')
-        lines.push('已认领的工作区：')
-        const workspaces = listWorkspaces(presence)
-        if (workspaces.length === 0) lines.push('  （一个都没有——默认不在场）')
-        for (const item of workspaces) lines.push(`  ${item.workspace} → ${item.persona}`)
-        lines.push('')
-        lines.push(`当前工作区：${currentCwd || '（还不知道）'}`)
-        lines.push(`当前状态：${active ? '在场（' + currentPersona + '）' : '不在场'}`)
-        return { text: lines.join('\n') }
-      }
-
-      if (action === 'claim') {
-        const out = claim(presence, target, args.persona)
-        if (!out.ok) return { text: '没认领成：' + out.reason }
-        await writePresence(baseDir, out.presence)
-        active = true
-        currentPersona = out.persona
-        dbg('认领工作区 ' + target + ' → ' + out.persona)
-        return { text: `认领好了：${target} → ${out.persona}。下一轮开始，咱就在这个工作区里了。` }
-      }
-
-      if (action === 'release') {
-        const out = release(presence, target)
-        if (!out.ok) return { text: '这个工作区本来就没认领。' }
-        await writePresence(baseDir, out.presence)
-        active = false
-        dbg('解除认领 ' + out.removed)
-        return { text: `解除了：${out.removed}。下一轮起，咱就不在这个工作区里了，也不花上下文。` }
-      }
-
-      if (action === 'register') {
-        const target = String(args.root || '').trim()
-        if (!target) return { text: '没给核路径。新人格要有个自己的家。' }
-        if (!String(args.persona || '').trim()) return { text: '没给名字。' }
-        // 登记之前先把「家」立起来：没有底子的话，下次开机对路会直接拒绝启动。
-        const hadFoundation = await fs
-          .stat(layout(target).foundation)
-          .then(() => true)
-          .catch(() => false)
-        const foundationText = String(args.foundation || '').trim()
-        await initCore(target, foundationText ? { foundation: foundationText + '\n' } : {})
-        const out = registerPersona(presence, args.persona, target, true)
-        if (!out.ok) return { text: '没登记成：' + out.reason }
-        await writePresence(baseDir, out.presence)
-        return {
-          text:
-            `登记好了：${args.persona} 住在 ${target}` +
-            (hadFoundation
-              ? '。那个文件夹原来就有底子，没覆盖。'
-              : foundationText
-                ? '。人设照你写的存进底子了，下一轮就能用。'
-                : '。刚给它建了一份模板底子（人格\\底子.md），去改成你想要的样子；默认不在任何工作区在场，要用就去人格页启用。'),
-        }
-      }
-
-      if (action === 'select') {
-        const who = String(args.persona || '').trim()
-        if (!who || !presence.personas[who]) {
-          return { text: `没有人格「${who}」。现有的：${Object.keys(presence.personas).join(' / ') || '（空）'}` }
-        }
-        await writePresence(baseDir, { ...presence, selected: who })
-        return { text: `全局选中人格改成：${who}。以后新认领的工作区默认用它。` }
-      }
-
-      return { text: 'action 只能是 list / claim / release / register / select。' }
+    getPersona: () => currentPersona,
+    setPersona: (value) => {
+      currentPersona = value
     },
-  }
+    TEXT_OUTPUT,
+  })
+
   // 在场钥匙：永远可见，所以不走「在场才露面」的闸；但要走共享槽，改了能热更。
   SHARED.tools['benwo_presence'] = (args, exec) => presenceTool.execute(args, exec)
   ctx.effect(() =>
@@ -2145,6 +1740,17 @@ let workshopCache = ''
         files: sizes.files,
         active,
         privacy: privateNow,
+        /**
+         * 每个工作区各自的隐私开关（2026-11-23）。
+         *
+         * 以前面板只有一个勾选框，目标取的是 `currentCwd`——插件最后一次跑过 pre-step 的工作区，
+         * 不是你正看着的那个窗口。于是「勾上了却没生效」：开在了别的目录上。
+         * 现在把整张表交给面板，每个工作区一行一个开关，点哪个开哪个。
+         */
+        privacyFlags: await fs
+          .readFile(privacyFile, 'utf8')
+          .then((raw) => JSON.parse(raw) || {})
+          .catch(() => ({})),
         persona: currentPersona,
         activePersona: currentPersona,
         here: active && picked === currentPersona,
@@ -2355,7 +1961,7 @@ let workshopCache = ''
                 sendJson(res, 200, { ok: false, text: out.reason })
                 return
               }
-              L = layout(path.join(out.target, path.basename(L.root)))
+              globalView = layout(path.join(out.target, path.basename(L.root)))
               await refresh(lastQuery)
               sendJson(res, 200, { ok: true, text: `搬到 ${out.target} 了（${out.files} 个文件）。在场登记已跟着改。` })
               return
@@ -2528,7 +2134,7 @@ let workshopCache = ''
                   })
                   return
                 }
-                L = layout(out.root)
+                globalView = layout(out.root)
                 active = true
                 currentPersona = out.persona
                 await refresh(lastQuery)

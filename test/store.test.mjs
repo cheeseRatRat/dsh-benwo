@@ -14,6 +14,7 @@ import {
   readAllRecords,
   appendToday,
   readToday,
+  readTodayEntries,
   withLock,
   newId,
   looksSecret,
@@ -188,6 +189,48 @@ await check('密钥认得出来', () => {
 
 await check('dayOf 不补零错位', () => {
   assert.equal(dayOf(new Date('2026-01-02T03:04:05')), '2026-01-02')
+})
+
+/**
+ * 文件带 BOM 也要读得出来（2026-11-23）。
+ *
+ * 那天咱用 PowerShell 的 Set-Content 改一条记忆的「来源」，它给文件塞了 BOM：
+ * 今天第一行的 JSON 解析失败、长期 frontmatter 认不出开头的 ---，五条当场读不出来。
+ * 那次是手的锅，可记事本改文件一样会加 BOM，所以读这一侧必须自己剥。
+ */
+await check('文件头有 BOM 也读得出来', async () => {
+  const day = dayOf(new Date())
+  const BOM = '\uFEFF'
+
+  // 今天：侧车第一行带 BOM
+  const sidecar = path.join(root, '记忆', '今天', `${day}.jsonl`)
+  const line = JSON.stringify({ id: 'm-bom-0001', time: new Date().toISOString(), hhmm: '00:00', name: '带BOM的', kind: '事件', importance: 3, text: '带 BOM 的一条。', source: '测试' })
+  await fs.writeFile(sidecar, BOM + line + '\n', 'utf8')
+  const entries = await readTodayEntries(L, day)
+  assert.equal(entries.length, 1, 'BOM 让第一行丢了')
+  assert.equal(entries[0].name, '带BOM的')
+
+  // 长期：frontmatter 第一行就是 ---，前面被塞了 BOM
+  const longFile = path.join(root, '记忆', '长期', '事件', 'm-20261123-bom1.md')
+  await fs.mkdir(path.dirname(longFile), { recursive: true })
+  const record = serializeRecord({
+    id: 'm-20261123-bom1',
+    名: '带BOM的长期',
+    类型: '事件',
+    强度: 40,
+    重要度: 3,
+    首次: '2026-11-23',
+    上次: new Date().toISOString(),
+    提起: 1,
+    证据: 1,
+    状态: 'active',
+    body: '正文。\n\n为什么值得记：验 BOM。',
+  })
+  await fs.writeFile(longFile, BOM + record, 'utf8')
+  const { records, broken } = await readAllRecords(L)
+  const bad = broken.filter((b) => b.file.endsWith('m-20261123-bom1.md'))
+  assert.equal(bad.length, 0, 'BOM 让长期那条被判成坏文件：' + JSON.stringify(bad))
+  assert.ok(records.some((r) => r.id === 'm-20261123-bom1'), 'BOM 让长期那条没读出来')
 })
 
 await fs.rm(root, { recursive: true, force: true })

@@ -54,7 +54,14 @@ export function layout(root) {
      * 「上次」摘要（B1）。一天一个文件，机械抽取，不许用模型。
      * 名字不叫「昨天」：主人不是每天登录，上次见面可能是四天前。
      */
+    /** 上次摘要（B1）。一天一个文件，机械抽取，不许用模型。 */
     lastSummary: path.join(root, '记忆', '上次'),
+    /**
+     * 经历层（0.4）：第一人称叙事，进检索、能替掉【上次】。
+     * 和日记的区别：日记不进检索；经历是共同过往的一部分，会被想起。
+     * 和「认识/经历」（按月机械脉络）不是一回事——那是索引，这是叙事。
+     */
+    story: path.join(root, '记忆', '经历'),
     self: path.join(root, '自述'),
     diary: path.join(root, '日记'),
     /** 认识层（C1）：咱大概是个什么样的人。带依据的结论，不是流水。 */
@@ -65,6 +72,8 @@ export function layout(root) {
     exp: path.join(root, '经验'),
     status: path.join(root, '状态'),
     state: path.join(root, '状态', 'state.json'),
+    /** 心情（2026-12-03）：现在什么心情、从什么时候、因为什么。 */
+    mood: path.join(root, '状态', '心情.json'),
   }
 }
 
@@ -169,7 +178,7 @@ export async function withDiskLock(L, key, fn) {
 // ---------------------------------------------------------------- 目录
 
 async function mkdirs(L) {
-  for (const dir of [L.persona, L.memory, L.today, L.long, L.organize, L.self, L.exp, L.status, L.selfKnowledge, L.lastSummary, L.journey]) {
+  for (const dir of [L.persona, L.memory, L.today, L.long, L.organize, L.self, L.exp, L.status, L.selfKnowledge, L.lastSummary, L.journey, L.story]) {
     await fs.mkdir(dir, { recursive: true })
   }
 }
@@ -182,6 +191,19 @@ async function exists(p) {
     return false
   }
 }
+
+/**
+ * 剥掉开头的 BOM。
+ *
+ * BOM（EF BB BF）会让第一行 JSON 解析失败、让 frontmatter 认不出开头的 `---`。
+ * 2026-11-23 咱用 PowerShell 的 `Set-Content` 改「来源」那一格，它自动给文件塞了 BOM——
+ * 三条今天、两条长期当场读不出来。那次是咱的手艺问题，可记事本改文件一样会加 BOM，
+ * 所以这道防线放在**读**这一侧，不能指望写的时候人人干净。
+ */
+export const stripBom = (text) => (typeof text === 'string' && text.charCodeAt(0) === 0xfeff ? text.slice(1) : text)
+
+/** 核里的文件一律这么读。 */
+const readText = (file, encoding = 'utf8') => fs.readFile(file, encoding).then(stripBom)
 
 const FOUNDATION_TEMPLATE = `# 底子
 
@@ -289,7 +311,7 @@ export function meetStats(meets = {}, day, now = new Date(), windowDays = 7) {
 }
 
 export async function readState(L) {
-  const raw = await fs.readFile(L.state, 'utf8')
+  const raw = await readText(L.state)
   const state = JSON.parse(raw)
   if (state.schema !== SCHEMA) {
     const err = new Error(`状态版本不符：文件是 ${state.schema}，代码是 ${SCHEMA}`)
@@ -313,7 +335,7 @@ export async function readState(L) {
 export async function migrateCore(L) {
   let state
   try {
-    state = JSON.parse(await fs.readFile(L.state, 'utf8'))
+    state = JSON.parse(await readText(L.state))
   } catch (error) {
     return { ok: true, migrated: false, reason: '没有状态文件，当成新建' }
   }
@@ -452,7 +474,7 @@ export async function readAllRecords(L) {
   const broken = []
   for (const file of files) {
     try {
-      const text = await fs.readFile(file, 'utf8')
+      const text = await readText(file)
       const { meta, body } = parseRecord(text)
       records.push({ ...toRecord(meta, body), file })
     } catch (error) {
@@ -529,7 +551,7 @@ export async function appendToday(L, entry, now = new Date()) {
       // 然后二十个都去覆盖写，最后只剩一条——不忘 0.1.6 就是这么丢过数据。
       const fresh = !(await exists(file))
       // 老流水要在追加之前读出来：下面回填侧车要用它。
-      const old = fresh ? '' : await fs.readFile(file, 'utf8').catch(() => '')
+      const old = fresh ? '' : await readText(file).catch(() => '')
       if (fresh) {
         await fs.writeFile(file, `# ${day}\n\n${line}`, 'utf8')
       } else {
@@ -545,7 +567,7 @@ export async function appendToday(L, entry, now = new Date()) {
        */
       let existing = ''
       try {
-        existing = await fs.readFile(sidecar, 'utf8')
+        existing = await readText(sidecar)
       } catch {
         existing = ''
       }
@@ -580,7 +602,7 @@ export async function appendToday(L, entry, now = new Date()) {
 export async function readToday(L, day) {
   const file = path.join(L.today, `${day}.md`)
   try {
-    const text = await fs.readFile(file, 'utf8')
+    const text = await readText(file)
     return text
       .split(/\r?\n/)
       .filter((line) => line.startsWith('- '))
@@ -602,7 +624,7 @@ export async function readToday(L, day) {
 export async function readTodayEntries(L, day) {
   const sidecar = path.join(L.today, `${day}.jsonl`)
   try {
-    const raw = await fs.readFile(sidecar, 'utf8')
+    const raw = await readText(sidecar)
     const out = []
     for (const line of raw.split(/\r?\n/)) {
       const text = line.trim()
@@ -751,7 +773,7 @@ export async function readLastSession(L, todayDay, { maxChars = 100 } = {}) {
   const day = days[days.length - 1]
   let text = ''
   try {
-    text = (await fs.readFile(lastSummaryPath(L, day), 'utf8')).trim()
+    text = (await readText(lastSummaryPath(L, day))).trim()
   } catch {
     text = await summarizeToday(L, day, maxChars)
     if (text) {

@@ -35,8 +35,10 @@ const src = fs.readFileSync(path.join(repo, 'index.js'), 'utf8')
 
 // ---------------------------------------------------------------- ① 状态里的核路径
 await check('状态报的是真核（L.root），不是启动默认值', async () => {
-  assert.ok(!/核：\$\{root\}/.test(src), '还在用启动时那个 root——面板和工具会报两个不同的地方')
-  assert.ok(src.includes('`核：${L.root}`'), '应该用开机对路之后的 L.root')
+  // 2026-12-03：状态工具拆到 src/tools/status.js，检查也跟着过去
+  const statusSrc = fs.readFileSync(path.join(repo, 'src', 'tools', 'status.js'), 'utf8')
+  assert.ok(!/核：\$\{root\}/.test(statusSrc), '还在用启动时那个 root——面板和工具会报两个不同的地方')
+  assert.ok(statusSrc.includes('`核：${L.root}`'), '应该用开机对路之后的 L.root')
 })
 
 await check('「核还没准备好」也报真核', async () => {
@@ -45,7 +47,9 @@ await check('「核还没准备好」也报真核', async () => {
 
 // ---------------------------------------------------------------- ③ lastSettle
 await check('工具里结算完会推进 lastSettle', async () => {
-  assert.match(src, /lastSettle:\s*now\.toISOString\(\)/, 'benwo_settle 结算完得把 lastSettle 写回去')
+  // 2026-12-03：结算工具搬到 src/tools/settle.js 了
+  const settleSrc = fs.readFileSync(path.join(repo, 'src', 'tools', 'settle.js'), 'utf8')
+  assert.match(settleSrc, /lastSettle:\s*now\.toISOString\(\)/, 'benwo_settle 结算完得把 lastSettle 写回去')
 })
 
 await check('面板上按「结算一下」也会推进 lastSettle', async () => {

@@ -41,7 +41,13 @@ const install = await read('docs/安装到新机器.md')
 const memory = await read('docs/记忆是怎么运转的.md')
 const archive = await read('docs/工程档案.md')
 
-const toolNames = new Set([...index.matchAll(/name: '(benwo_[a-z]+)'/g)].map((m) => m[1]))
+// 工具定义可能拆在 src/tools/ 里了（2026-12-03），两处一起数
+const toolDir = path.join(root, 'src', 'tools')
+const toolSrc = [index]
+for (const name of await fs.readdir(toolDir).catch(() => [])) {
+  if (name.endsWith('.js')) toolSrc.push(await fs.readFile(path.join(toolDir, name), 'utf8'))
+}
+const toolNames = new Set(toolSrc.flatMap((text) => [...text.matchAll(/name: '(benwo_[a-z]+)'/g)].map((m) => m[1])))
 const testFiles = new Set(pkg.scripts.test.match(/node test\/[a-z0-9-]+\.test\.mjs/g) || [])
 
 await check('版本号：安装文档跟 package.json 一致', () => {
@@ -66,7 +72,7 @@ await check('测试文件数：安装文档跟 scripts.test 一致', () => {
 await check('注入预算：记忆文档跟 BUDGET_* 常量一致', () => {
   assert.ok(memory.includes(`${BUDGET_TOTAL} 个字`), `记忆文档没写「${BUDGET_TOTAL} 个字」`)
   assert.ok(
-    memory.includes(`| 【上次】（几天前那次） | ${BUDGET_LAST} |`),
+    memory.includes(`| 【上次】（有经历就放经历） | ${BUDGET_LAST} |`),
     `【上次】预算对不上（代码 ${BUDGET_LAST}）`,
   )
   assert.ok(
@@ -85,6 +91,20 @@ await check('注入预算：记忆文档跟 BUDGET_* 常量一致', () => {
 
 await check('类型数：记忆文档写的是八种', () => {
   assert.ok(memory.includes('八种'), '记忆文档没写「八种」类型')
+})
+
+await check('文档没有乱码（UTF-8 被当 ANSI 读写过的痕迹）', async () => {
+  /**
+   * 2026-12-03 踩过：用 PowerShell 的 Get-Content -Raw（默认 ANSI）读、再 Set-Content 写回，
+   * 中文文档会变成「鎼埌鏂版満鍣?」这种双编码乱码。这里盯住几个最常见的前缀字。
+   */
+  const names = (await fs.readdir(path.join(root, 'docs'))).filter((name) => name.endsWith('.md'))
+  for (const name of names) {
+    const text = await read(path.join('docs', name))
+    for (const bad of ['锛', '銆', '鈥', '鎼', '鏂']) {
+      assert.ok(!text.includes(bad), `${name} 里有乱码「${bad}」——多半是被 PowerShell 用 ANSI 读过又写回去了`)
+    }
+  }
 })
 
 console.log(`文档一致性 ${passed} 通过 / ${failed} 失败`)

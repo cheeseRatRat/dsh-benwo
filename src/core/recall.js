@@ -16,6 +16,8 @@ export const LINK_MAX = 2
 export const DEMOTE = 0.7
 /** 同领域加的分。给得小：领域是「往哪边偏」，不是「只准看这边」。 */
 export const AREA_BOOST = 0.06
+/** 同情绪加成（2026-12-03）：给得小，是「更容易想起」，不是「只准想这些」。 */
+export const MOOD_BOOST = 0.06
 /**
  * 时间分层（2026-11-09 夜，主人的想法）。
  *
@@ -96,10 +98,20 @@ const CJK = /[\u4e00-\u9fff]/
  * 这些碎片不携带信息，扣掉它。**只扣疑问/虚词**，不扣实词：
  * 「我们 / 你们」这种是内容（有记忆挂这个别名），一个都不许进这张表。
  */
+/**
+ * 通用名词（2026-12-03 加）。
+ *
+ * 病：问「打包的规矩是什么」，检索把「规矩」当成宝——它稀有，idf 高，
+ * 于是「在场规矩」压过了真正讲打包的那条。可「规矩」在这里只是壳，
+ * 真正要找的是「打包」。
+ *
+ * 只扣这些**问句里的通用壳**，不扣实词：「搬家」「备份」这种一个都不许进。
+ */
 const STOP_FRAGMENTS = new Set([
   '什么', '怎么', '时候', '为什', '么办', '怎样', '如何', '是不', '不是',
   '这个', '那个', '一下', '就是', '可以', '要不', '有没', '没有', '还是',
   '出来', '起来', '一件', '一次', '的事', '的事',
+  '规矩', '事情', '问题', '东西', '办法', '方法', '内容', '情况', '样子', '地方',
 ])
 
 export function tokenize(text) {
@@ -146,9 +158,19 @@ export function buildIndex(records = []) {
   const docs = records.map((record) => {
     const tokens = tokenize(docText(record))
     const aliasTokens = tokenize(Array.isArray(record['别名']) ? record['别名'].join(' ') : String(record['别名'] || ''))
+    const nameTokens = tokenize(record['名'] || '')
+    const bodyTokens = tokenize(record.body || '')
     const tf = new Map()
     for (const t of tokens) tf.set(t, (tf.get(t) || 0) + 1)
-    return { record, tokens, tf, set: new Set(tokens), aliasSet: new Set(aliasTokens) }
+    return {
+      record,
+      tokens,
+      tf,
+      set: new Set(tokens),
+      nameSet: new Set(nameTokens),
+      aliasSet: new Set(aliasTokens),
+      bodySet: new Set(bodyTokens),
+    }
   })
   const df = new Map()
   for (const doc of docs) {
@@ -199,6 +221,17 @@ export const KNOWN_FULL_CREDIT = 2
  */
 export const ALIAS_BOOST = 1.5
 
+/**
+ * 字段权重（2026-12-03）。
+ *
+ * 病：正文里顺带提一句「打包」，和名字就叫「打包前先问」，
+ * 以前算一样重——问「打包的规矩」，浮上来的可能是别的事。
+ * 名字是她亲手起的短句，信息密度最高；别名是「换个说法问」；
+ * 正文最长、最杂，只算基础分。
+ */
+export const NAME_BOOST = 3
+export const BODY_BOOST = 1
+
 export function relevance(queryTokens, doc, idf) {
   if (!doc || !doc.set || doc.set.size === 0) return 0
   const grams = new Set(queryTokens)
@@ -212,11 +245,13 @@ export function relevance(queryTokens, doc, idf) {
     if (!idf.has(t)) continue
     known += 1
     const w = idf.get(t)
-    total += w
-    if (doc.set.has(t)) {
-      const boost = doc.aliasSet && doc.aliasSet.has(t) ? ALIAS_BOOST : 1
-      hit += w * boost
-    }
+    total += w * NAME_BOOST
+    const nameHit = doc.nameSet && doc.nameSet.has(t)
+    const aliasHit = doc.aliasSet && doc.aliasSet.has(t)
+    const bodyHit = doc.bodySet && doc.bodySet.has(t)
+    if (nameHit) hit += w * NAME_BOOST
+    else if (aliasHit) hit += w * ALIAS_BOOST
+    else if (bodyHit) hit += w * BODY_BOOST
   }
   if (known === 0 || total === 0) return 0
   const confidence = Math.min(1, known / KNOWN_FULL_CREDIT)
@@ -247,7 +282,7 @@ function buildLayers(start = 0) {
  * 有问句时按时间分层：近 30 天 → 近 90 天 → 全部，**哪层先找到真命中就在哪层答**。
  * `layer` 告诉调用方是哪一层找到的。
  */
-export function recall({ records = [], query = '', now = new Date(), limit = 3, cooldown = null, windows = null } = {}) {
+export function recall({ records = [], query = '', now = new Date(), limit = 3, cooldown = null, windows = null, mood = '' } = {}) {
   const active = records.filter((r) => isFloatable(r))
   const index = buildIndex(active)
   const byName = new Map(active.filter((r) => r['名']).map((r) => [r['名'], r]))
@@ -264,12 +299,17 @@ export function recall({ records = [], query = '', now = new Date(), limit = 3, 
     // 层内近期加成：越近略占优。给得小——强度已经算过一次时间了。
     const recency = RECENCY_WEIGHT * Math.max(0, 1 - ageDaysOf(record, now) / 30)
     const areaHit = queryArea && record['领域'] === queryArea ? AREA_BOOST : 0
+    /**
+     * 情绪索引（2026-12-03）：现在的心情和这条记忆的情绪对得上，就往前挪一点。
+     * 给得小（0.06）——是「更容易想起」，不是「只准想这些」。
+     */
+    const moodHit = mood && record['情绪'] === mood ? MOOD_BOOST : 0
     const score0 = hasQuery
-      ? W_REL * rel + W_STRENGTH * (s / 100) + W_IMPORTANCE * (m / 5) + recency + areaHit
-      : 0.6 * (s / 100) + 0.4 * (m / 5)
+      ? W_REL * rel + W_STRENGTH * (s / 100) + W_IMPORTANCE * (m / 5) + recency + areaHit + moodHit
+      : 0.6 * (s / 100) + 0.4 * (m / 5) + moodHit
     // 上一轮刚浮过的打个折：真相关的不受影响，勉强够线的让位给新面孔。
     const quieted = cooldown && cooldown.has(String(record.id))
-    return { record, rel, score: quieted ? score0 * DEMOTE : score0, set: doc.set }
+    return { record, rel, score: quieted ? score0 * DEMOTE : score0, set: doc.set, doc }
   })
   scored.sort((a, b) => b.score - a.score)
 
@@ -339,7 +379,19 @@ export function recall({ records = [], query = '', now = new Date(), limit = 3, 
     }
   }
 
-  return picked.map(({ record, rel, score }) => ({ record, rel, score, weak, layer: layerLabel }))
+  /**
+   * 凭什么浮上来的（2026-12-03）：把真正对上的词按稀有度排前三个带回去。
+   * 只给调试和「记忆调试器」用，不进注入。
+   */
+  const whyOf = (doc) => {
+    if (!doc || !doc.set) return []
+    return [...new Set(queryTokens)]
+      .filter((t) => index.idf.has(t) && doc.set.has(t))
+      .sort((a, b) => index.idf.get(b) - index.idf.get(a))
+      .slice(0, 3)
+  }
+
+  return picked.map(({ record, rel, score, doc }) => ({ record, rel, score, weak, layer: layerLabel, why: whyOf(doc) }))
 }
 
 export { CJK }
