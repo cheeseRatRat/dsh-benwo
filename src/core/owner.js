@@ -51,6 +51,8 @@ export function impressionOf(raw) {
     .map((line) => line.trim())
     .filter((line) => line && !line.startsWith('#') && !line.startsWith('>'))
     .slice(0, 4)
+    // 2026-12-15：条目自带句号再拿「；」拼，会拼出「。；」。把行尾的句号、分号先收掉。
+    .map((line) => line.replace(/[。；;]+$/, ''))
     .join('；')
 }
 

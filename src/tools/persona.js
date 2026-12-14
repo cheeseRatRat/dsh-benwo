@@ -3,6 +3,8 @@
  *
  * 活状态（准备好没有 / 当前核 / 第几轮）全走 getter。
  */
+import { fingerprint } from '../core/chain.js'
+
 export function personaTool(deps) {
   const {
     isReady,

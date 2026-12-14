@@ -1,10 +1,10 @@
 {
   "name": "dsh-benwo",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "type": "module",
   "license": "MIT",
   "engines": {
-    "dsh": ">=0.1.7-rc.1"
+    "dsh": ">=0.3.0-rc.2"
   },
   "description": "本我回响之核 — 人格与记忆的本地本体。核是一份文件夹，插件只是它的嘴和手。",
   "keywords": [

@@ -161,7 +161,7 @@ await check('⑥ 手改了记忆文件，链要指出来', async () => {
 // ⑦ 没提过的事，别硬凑
 await check('⑦ 想不起来就空着，不塞东西', async () => {
   const block = buildMemoryBlock({ today: ['今天只有一件小事。'], records: [] })
-  assert.ok(!block.text.includes('【相关记忆】'))
+  assert.ok(!block.text.includes('【长期记忆】'))
 })
 
 await fs.rm(root, { recursive: true, force: true })

@@ -80,8 +80,8 @@ await check('注入预算：记忆文档跟 BUDGET_* 常量一致', () => {
     `【今天记录】预算对不上（代码 ${BUDGET_TODAY}）`,
   )
   assert.ok(
-    memory.includes(`| 【相关记忆】（最像的 ${FLOATING_LIMIT} 条） | ${BUDGET_FLOATING} |`),
-    `【相关记忆】行对不上（代码 ${BUDGET_FLOATING} 字 / ${FLOATING_LIMIT} 条）`,
+    memory.includes(`| 【长期记忆】（最像的 ${FLOATING_LIMIT} 条） | ${BUDGET_FLOATING} |`),
+    `【长期记忆】行对不上（代码 ${BUDGET_FLOATING} 字 / ${FLOATING_LIMIT} 条）`,
   )
   assert.ok(
     memory.includes(`| 【状态】 | ${BUDGET_STATUS} |`),

@@ -21,6 +21,7 @@ import {
   appendToday,
   readToday,
   readTodayEntries,
+  clockOf,
   readTodayWindow,
   readLastSession,
   dayOf,
@@ -29,18 +30,17 @@ import {
   noteMeet,
   meetStats,
   readState,
-  writeState,
-  pruneBackups,
+  writeState,
 } from './src/core/store.js'
-import { settleRecord, settleAll, phraseFor, reinforce, isAlive, isFloatable, dayText } from './src/core/decay.js'
+import { settleRecord, settleAll, reinforce, isAlive, isFloatable, dayText } from './src/core/decay.js'
 import { digestOf, fullOf, impressionBlock } from './src/core/owner.js'
 import { promotableTraits, validateDraft, splitWhy, canPromote, findSimilar, TODAY_LIMIT, LONG_PER_TURN, DIRECT_KINDS, } from './src/core/judge.js'
-import { buildMemoryBlock, buildWorkshop, buildPersonaBlock, charCount, pickFloating, pickWithQuota, FLOATING_LIMIT } from './src/core/inject.js'
+import { buildMemoryBlock, buildWorkshop, buildPersonaBlock, pickFloating, pickWithQuota, FLOATING_LIMIT } from './src/core/inject.js'
 import { readFloatLog, cooldownOf, noteFloated, tiredOf } from './src/core/float-log.js'
 import { recall } from './src/core/recall.js'
 import { canReuseTopic, shapeOf, topicShape, isFollowUp } from './src/core/sticky.js'
 import { normalizeDriver, audienceAllows } from './src/core/drivers.js'
-import { latestStory, writeStory, searchStories, readStoryDay, storyDays, localDay, shouldShowLast } from './src/core/story.js'
+import { latestStory, writeStory, searchStories, readStoryDay, storyDays, shouldShowLast } from './src/core/story.js'
 import { sourceKindOf } from './src/core/source.js'
 import { readMood, writeMood, moodLine, MOODS } from './src/core/mood.js'
 import { readNotes, addNote, clearNotes, notesLine } from './src/core/notes.js'
@@ -55,6 +55,8 @@ import { skillTool } from './src/tools/skill.js'
 import { recallTool as recallToolFactory } from './src/tools/recall.js'
 import { selfTool as selfToolFactory } from './src/tools/self.js'
 import { writeTool } from './src/tools/write.js'
+import { createPanelState } from './src/web/state.js'
+import { installPanelRoutes } from './src/web/routes.js'
 import { personaTool } from './src/tools/persona.js'
 import { presenceTool as presenceToolFactory } from './src/tools/presence.js'
 import { shouldFold, noteInjected, afterFold, used } from './src/core/water.js'
@@ -83,11 +85,8 @@ import {
   registerPersona,
   listWorkspaces,
   normPath,
-  personaRoot,
-  presencePath,
-} from './src/core/presence.js'
-import { backupAll, moveAll, dirStats, humanSize } from './src/core/backup.js'
-import { execFile } from 'node:child_process'
+  personaRoot,
+} from './src/core/presence.js'
 import {
   readEditable,
   readLedger,
@@ -106,7 +105,7 @@ import { readJourneyMonth, monthsOf, pickMonth } from './src/core/journey.js'
 import { searchAll, readPage, headOf, diariesRecent } from './src/core/lookup.js'
 import { findConflicts } from './src/core/conflict.js'
 
-export const inject = ['systemPrompt', 'tools', 'connection', 'webServer', 'workingDirectory']
+export const inject = ['systemPrompt', 'tools', 'webServer', 'workingDirectory']
 
 const SECTION_NAME = 'benwo-persona'
 const SECTION_ORDER = 92
@@ -114,12 +113,11 @@ const WORKSHOP_NAME = 'benwo-workshop'
 const WORKSHOP_ORDER = 93
 const CONTEXT_NAME = 'benwo-memory'
 const CONTEXT_ORDER = 240
-const REFRESH_MS = 3000
 /**
  * 版本号：跟 package.json 的 version 对齐（有测试盯着，改一处忘另一处会红）。
  * 以前写死 v0.0.2，开源发到 0.1.x 之后日志里还印着旧号。
  */
-const VERSION = 'v0.4.0'
+const VERSION = 'v0.4.1'
 
 /** 什么时候才把「主人档案」翻出来：默认零占用，问到才给。 */
 const OWNER_HINTS =
@@ -446,7 +444,7 @@ const SELF_NUDGE_DAYS = 4
       const traits = records.filter((r) => r['类型'] === '脾性' && isAlive(r))
       const ready = promotableTraits(records, now)
       // 只报数，不列名字（2026-11-20）：状态行有预算，名字一列就把作息那行挤没了。
-      traitLine = `；脾性 ${traits.length} 条` + (ready.length ? `（${ready.length} 条够格升认识）` : '')
+      traitLine = ` · 脾性 ${traits.length} 条` + (ready.length ? `（${ready.length} 条够格升认识）` : '')
     } catch (error) {
       dbg('算脾性失败 ' + error.message)
     }
@@ -459,9 +457,8 @@ const SELF_NUDGE_DAYS = 4
       const scenes = stats.upScenes ? stats.upScenes.size : 0
       const ups = stats.up ? stats.up.length : 0
       growthLine =
-        `自己长：观察 ${ups} 条 / ${days} 天 / ${scenes} 场景，` +
-        `${verdict.ok ? '够格改一句了' : '还不能改'}；认识 ${knowledgePicks.length} 条` +
-        `${knowledgeAll.length > knowledgePicks.length ? '（另有 ' + (knowledgeAll.length - knowledgePicks.length) + ' 条弱化或被取代）' : ''}；` +
+        `自己长：观察 ${ups} 条 / ${days} 天 / ${scenes} 场景${verdict.ok ? '，够格改一句了' : '，还不能改'} · 认识 ${knowledgePicks.length} 条` +
+        `${knowledgeAll.length > knowledgePicks.length ? '（另有 ' + (knowledgeAll.length - knowledgePicks.length) + ' 条弱化或被取代）' : ''} · ` +
         `画像${portrait ? '写过' : '还空着'}` +
         traitLine
     } catch (error) {
@@ -554,7 +551,7 @@ const SELF_NUDGE_DAYS = 4
     // 字面全对不上时给的是弱候选，必须说出来，不许冒充命中。粘性复用时沿用上一轮的判断。
     const weak = reused ? Boolean(sticky.weak) : recallAllowed && recalled.some((hit) => hit.weak)
     const weakCaution = weak
-      ? '上面这几条咱没十足把握，是按最像的猜的；要准的给咱点线索（谁、什么时候、什么事）'
+      ? '这几条咱拿不准，是按最像的猜的。要更准，给个线索：谁、什么时候、什么事'
       : ''
     /**
      * 凭什么挑的这几条（2026-11-20）。
@@ -564,7 +561,7 @@ const SELF_NUDGE_DAYS = 4
     let pickReason = ''
     if (picks.length > 0) {
       const avg = Math.round(picks.reduce((s, r) => s + (Number(r['强度']) || 0), 0) / picks.length)
-      pickReason = hasQuery ? `按线索挑的，平均强度 ${avg}` : `没线索，按强度和重要度挑的，平均强度 ${avg}`
+      pickReason = hasQuery ? `跟着线索挑的，平均强度 ${avg}` : `没对上线索，按强度和重要度挑的，平均强度 ${avg}`
     }
     // 存下来给下一轮判断能不能复用。写了新记忆（条数变了）就自动作废。
     if (agent && recallAllowed && hasQuery && picks.length > 0) {
@@ -665,7 +662,7 @@ const SELF_NUDGE_DAYS = 4
     if (foldDue) {
       dbg('水位到线：' + used(water) + ' 字，提醒折叠')
       hintParts.push(
-        `旧注入攒了 ${used(water)} 字了——今天这一段该折进经历：benwo_self，where 写「经历」，一段 200~400 字的第一人称。折完这里就收窄。`,
+        `旧注入攒了 ${used(water)} 字了——今天这段该折进经历了。用 benwo_self 写一段 200~400 字的第一人称（where 写「经历」）；折完这儿就清爽了。`,
       )
     }
     /**
@@ -675,11 +672,11 @@ const SELF_NUDGE_DAYS = 4
     if (mood.now) {
       const since = Date.parse(mood.now.since || '')
       if (Number.isFinite(since) && now.getTime() - since >= 4 * 3600 * 1000) {
-        hintParts.push(`心情停在 ${Math.floor((now.getTime() - since) / 3600000)} 小时前了，变了就记一笔（benwo_persona mood）。`)
+        hintParts.push(`心情还停在 ${Math.floor((now.getTime() - since) / 3600000)} 小时前，变了就记一笔吧。`)
       }
     }
     if (todayAll.length > today.length) {
-      hintParts.push('今天更早的事不在上面——要翻就 benwo_recall recent=2（最近两天的日记）。')
+      hintParts.push('今天更早的事没摆在这儿，想看就翻最近两天的日记（benwo_recall，recent=2）。')
     }
     /**
      * 叫醒轮不催流水（2026-12-03）：没人说话的时候说「刚才这段值得落一条吗」很怪。
@@ -695,8 +692,8 @@ const SELF_NUDGE_DAYS = 4
        * 宿主每轮追加一条旧注入。改成绝对时刻，只在真写了新记忆时才变。
        */
       const lastOne = todayAll.length > 0 ? todayAll[todayAll.length - 1] : null
-      const lastClock = lastOne ? String(lastOne.hhmm || '').slice(0, 5) : ''
-      const stale = lastClock ? `今天共 ${todayCount} 条，最后一条 ${lastClock}` : '今天一条都还没有'
+      const lastClock = lastOne ? clockOf(lastOne) : ''
+      const stale = lastClock ? `今天共 ${todayAll.length} 条，最后一条 ${lastClock}` : '今天一条都还没有'
       /**
        * 2026-11-22 深夜补：涩涩聊了几个小时也没落一条。
        *
@@ -709,9 +706,9 @@ const SELF_NUDGE_DAYS = 4
        */
       const longGap = todayStaleMin >= 120
       hintParts.push(
-        `今天流水：${stale}——` +
-          (longGap ? '这个空太长了，先补一条再说。' : '刚才这段值得落一条吗？') +
-          '落一条不打断手上的事，一句话就够（发生了什么 + 你当时怎么想），写就 benwo_write。',
+        `今天流水：${stale}。` +
+          (longGap ? '空得有点久，先补一条吧。' : '刚才那段，想留一句吗？') +
+          '不用特意停下来，一句话就好——发生了什么，你当时怎么想。',
       )
     }
     const wrapUp = HINT_WRAP_UP.test(String(query || ''))
@@ -741,14 +738,14 @@ const SELF_NUDGE_DAYS = 4
        * 2026-11-22 压成一条紧凑句——原来分成两段太占字，自述那句会被预算裁掉尾巴。
        */
       hintParts.push(
-        '收工了：先翻今天的流水和今天写的记忆，写日记收口（benwo_self，缺省日记，别写成流水账）；今天流水补一条（benwo_write）；有不想进日记的（太私密、太涩）单开一页自述（where 写「自述」，标题自己起）。',
+        '收工啦。先翻一遍今天的流水和写过的记忆，把日记收口，别写成流水账；今天漏的补一条；有不想进日记的，就单开一页自述，标题自己起。',
       )
       if (privateNow) {
         hintParts.push('隐私模式：今天记忆没写，能留痕的只有自述。')
       }
       if (settleDue) {
         hintParts.push(
-          `自述攒了 ${settlePending} 篇没沉淀——写日记时顺带压一页（benwo_self，where 写「自述」，title 写「沉淀-${dayOf(now)}」）。`,
+          `自述攒了 ${settlePending} 篇没沉淀，写日记时顺带压一页「沉淀-${dayOf(now)}」吧。`,
         )
       }
       if (selfDue) hintParts.push(lastSelf ? `自述也停在 ${lastSelf} 了，想写就写。` : '自述还空着，想写就写。')
@@ -761,7 +758,7 @@ const SELF_NUDGE_DAYS = 4
     /**
      * 【要办的事】只带一条：还没做完、计划日期最近的那个。
      *
-     * 「未来想做」（预期）2026-11-22 起并进【相关记忆】——主人点破了：
+     * 「未来想做」（预期）2026-11-22 起并进【长期记忆】——主人点破了：
      * 它本来就是记忆，不该单独占一段、还每轮固定带一条。
      * 现在它在那边占一个保底名额（WISH_MIN），跟着同一套预算走。
      */
@@ -1248,7 +1245,11 @@ const SELF_NUDGE_DAYS = 4
       },
       newId,
       readAllRecords,
+      readTodayEntries,
       readToday,
+      readState,
+      writeState,
+      appendObservation,
       writeRecord,
       appendToday,
       findSimilar,
@@ -1530,813 +1531,55 @@ const SELF_NUDGE_DAYS = 4
       req.on('error', () => resolve({}))
     })
 
-  /** 日记（按天）和自述（自由）都读得出，谁看谁的那份。 */
-  const listPages = async (where, view = L) => {
-    const dir = where === '自述' ? view.self : view.diary
-    const names = []
-    const mtime = new Map()
-    /**
-     * 递归进去（2026-11-18）。沉淀页在 `自述\沉淀\` 子目录里，
-     * 原来只读顶层，结果面板上根本看不见它——自己写的沉淀，自己都找不到。
-     * 子目录的条目带前缀显示（`沉淀\沉淀-2026-11-18.md`）。
-     */
-    const walk = async (base, prefix = '') => {
-      const entries = await fs.readdir(base, { withFileTypes: true }).catch(() => [])
-      for (const entry of entries) {
-        const full = path.join(base, entry.name)
-        if (entry.isDirectory()) {
-          await walk(full, prefix + entry.name + '\\')
-          continue
-        }
-        if (!entry.name.endsWith('.md')) continue
-        const rel = prefix + entry.name
-        names.push(rel)
-        const stat = await fs.stat(full).catch(() => null)
-        if (stat) mtime.set(rel, stat.mtimeMs)
-      }
-    }
-    await walk(dir)
-    /**
-     * 按修改时间排，新的在前（2026-11-18）。
-     *
-     * 以前按文件名字典序排：日记是 `2026-11-18.md`，正好；自述是拿标题命名的
-     * （「壳子和本体」「今晚，只写给自己」），按字排出来是乱的，看不出先后。
-     * 顺手把日期一起给出去，面板能显示「哪天 · 标题」。
-     */
-    names.sort((a, b) => (mtime.get(b) || 0) - (mtime.get(a) || 0))
-    const items = []
-    for (const name of names) {
-      const text = await fs.readFile(path.join(dir, name), 'utf8').catch(() => '')
-      const preview = text
-        .split(/\r?\n/)
-        .map((line) => line.replace(/^[#>\-\s]+/, '').trim())
-        .filter(Boolean)
-        .slice(0, 2)
-        .join(' / ')
-        .slice(0, 60)
-      const at = mtime.get(name)
-      items.push({ file: name, preview, day: at ? dayOf(new Date(at)) : '' })
-    }
-    return items
-  }
-  const listSelf = () => listPages('日记', L)
-  const listNotes = () => listPages('自述', L)
-
-  const stateOf = async () => {
-    const now = new Date()
-    const presence = await readPresence(baseDir)
-    // 面板可能在任何一轮之前被打开：这时按登记表找「该看哪一份」，别拿旧路径读空气。
-    const picked = String(presence.selected || '').trim()
-    const pickedRoot = picked ? presence.personas[picked] : ''
-    const pickedAlive = pickedRoot
-      ? await fs.stat(path.join(pickedRoot, '人格', '底子.md')).then(() => true).catch(() => false)
-      : false
-    // 面板跟着「你看的那个人」走：点谁就看谁的全套，不是只看当前在场的那个。
-    const view = pickedAlive ? layout(pickedRoot) : L
-    const coreBase = path.dirname(view.root)
-    const backupBase = path.join(path.dirname(coreBase), '备份')
-    const sizes = await dirStats(view.root)
-    const today = await readToday(view, dayOf(now))
-    // 过去的「今天」文件：不注入、不进召回，但也不该凭空消失。
-    // 没有这个入口，昨天的流水就等于扔了——面板只认今天。
-    const pastDays = []
-    try {
-      const names = (await fs.readdir(view.today)).filter((name) => /^\d{4}-\d{2}-\d{2}\.md$/.test(name))
-      names.sort().reverse()
-      for (const name of names.slice(0, 60)) {
-        const date = name.replace(/\.md$/, '')
-        if (date === dayOf(now)) continue
-        const lines = await readToday(view, date)
-        if (lines.length > 0) pastDays.push({ date, lines })
-      }
-    } catch (error) {
-      dbg('往日读不出来 ' + error.message)
-    }
-    const { records } = await readAllRecords(view)
-    const { list: experiences } = await readAllExperience(view)
-    const chain = await verifyChain(view)
-    const foundation = await fs.readFile(view.foundation, 'utf8').catch(() => '')
-    const editable = await readEditable(view)
-    const portrait = await readPortrait(view)
-    // 人格页要看得到全家人格，不只是当前这个。
-    const selName = String(presence.selected || currentPersona || '').trim()
-    const roster = []
-    for (const [name, personaDir] of Object.entries(presence.personas)) {
-      const lay = layout(personaDir)
-      let records = 0
-      let has = false
-      try {
-        has = (await fs.stat(lay.foundation)).isFile()
-        if (has) records = (await readAllRecords(lay)).records.length
-      } catch {}
-      roster.push({
-        name,
-        root: personaDir,
-        records,
-        has,
-        selected: name === selName,
-        inPlace: active && name === currentPersona,
-      })
-    }
-    roster.sort((a, b) => (a.name === selName ? -1 : b.name === selName ? 1 : a.name.localeCompare(b.name)))
-    // 选中的那个人的底子/可改层/画像：不在场也看得见（只读，不注入）。
-    const selL = layout(presence.personas[selName] || L.root)
-    const selFoundation = await fs.readFile(selL.foundation, 'utf8').catch(() => '')
-    const selEditable = await readEditable(selL).catch(() => ({}))
-    const selPortrait = await readPortrait(selL).catch(() => '')
-    // 认识层（C1）：面板也要看得见，不然写进去了像没写。
-    const selKnowledge = (await readKnowledge(selL).catch(() => ({ items: [] }))).items.map((x) => ({
-      id: x.id,
-      陈述: x['陈述'],
-      置信: x['置信'],
-      依据: x['依据'],
-      状态: x['状态'],
-      上次确认: x['上次确认'],
-      推翻: x['推翻'],
-    }))
-    let selPortraitGate = null
-    try {
-      selPortraitGate = await portraitReady(selL, { knowledge: selKnowledge, now })
-    } catch {
-      selPortraitGate = null
-    }
-    // 面板也要看得见「自己长到哪一步」——不然观察攒了也像没攒，人格页永远像没动静。
-    let growth = null
-    try {
-      const verdict = evaluate(await readLedger(selL), now, { currentTurn })
-      const stats = verdict.stats || {}
-      growth = {
-        ups: stats.up ? stats.up.length : 0,
-        days: stats.upDays ? stats.upDays.size : 0,
-        scenes: stats.upScenes ? stats.upScenes.size : 0,
-        ok: Boolean(verdict.ok),
-        reasons: verdict.reasons || [],
-      }
-    } catch (error) {
-      dbg('面板读观察账本失败 ' + error.message)
-    }
-    const owner = await fs.readFile(ownerFile, 'utf8').catch(() => '')
-    // 备份列表：面板上直接列最近几份，点一下就「人格备份载入」（2026-11-11）。
-    let backups = []
-    try {
-      const entries = await fs.readdir(backupBase, { withFileTypes: true })
-      const dirs = entries
-        .filter((entry) => entry.isDirectory() && /^\d{4}-\d{2}-\d{2}T/.test(entry.name))
-        .sort((a, b) => b.name.localeCompare(a.name))
-        .slice(0, 6)
-      for (const entry of dirs) {
-        const full = path.join(backupBase, entry.name)
-        const stats = await dirStats(full)
-        backups.push({ name: entry.name, path: full, files: stats.files, bytes: stats.bytes })
-      }
-    } catch (error) {
-      dbg('读备份列表失败 ' + error.message)
-    }
-    // DSH 自己的家谱：主人开了哪些工作区。别只看咱的登记表。
-    let dshWorkspaces = []
-    try {
-      const raw = await fs.readFile(path.join(path.dirname(baseDir), 'storages', 'workspace.json'), 'utf8')
-      const parsed = JSON.parse(raw)
-      const table = (parsed && parsed.tables && parsed.tables.workspaces) || {}
-      dshWorkspaces = Object.entries(table)
-        .map(([id, item]) => ({ id, path: String(item.path || ''), title: String(item.title || '') }))
-        .filter((item) => item.path)
-        .sort((a, b) => (a.title || a.path).localeCompare(b.title || b.path))
-    } catch (error) {
-      dbg('工作区清单读不到 ' + error.message)
-    }
-    return {
-      root: view.root,
-      // 面板/侧边栏写「谁在场」用这个：跟「选中看谁」不是一回事。
-      activePersona: active ? currentPersona : '',
-      today,
-      todayDate: dayOf(now),
-      pastDays,
-      chain,
-      dshWorkspaces,
-      persona: {
-        name: selName,
-        foundation: selFoundation,
-        editable: selEditable,
-        portrait: selPortrait,
-        knowledge: selKnowledge,
-        portraitGate: selPortraitGate,
-        growth,
-        inPlace: active && selName === currentPersona,
-        activeFoundation: foundation,
-        activeEditable: editable,
-        activePortrait: portrait,
-      },
-      roster,
-      backups,
-      owner,
-      self: await listPages('日记', view),
-      notes: await listPages('自述', view),
-      settings: {
-        coreBase,
-        backupBase,
-        current: view.root,
-        sizeText: humanSize(sizes.bytes),
-        files: sizes.files,
-        active,
-        privacy: privateNow,
-        /**
-         * 每个工作区各自的隐私开关（2026-11-23）。
-         *
-         * 以前面板只有一个勾选框，目标取的是 `currentCwd`——插件最后一次跑过 pre-step 的工作区，
-         * 不是你正看着的那个窗口。于是「勾上了却没生效」：开在了别的目录上。
-         * 现在把整张表交给面板，每个工作区一行一个开关，点哪个开哪个。
-         */
-        privacyFlags: await fs
-          .readFile(privacyFile, 'utf8')
-          .then((raw) => JSON.parse(raw) || {})
-          .catch(() => ({})),
-        persona: currentPersona,
-        activePersona: currentPersona,
-        here: active && picked === currentPersona,
-        cwd: currentCwd,
-        personas: presence.personas,
-        workspaces: presence.workspaces,
-      },
-      stats: {
-        records: records.length,
-        today: today.length,
-        experiences: experiences.length,
-        blockChars: active && picked === currentPersona ? charCount(memoryCache) : 0,
-      },
-      records: records
-        .map((record) => {
-          const settled = settleRecord(record, now)
-          return {
-            id: record.id,
-            '名': record['名'],
-            '类型': record['类型'],
-            '强度': settled['强度'],
-            '重要度': record['重要度'],
-            '状态': settled['状态'],
-            '证据': record['证据'],
-            '首次': record['首次'],
-            '用作': phraseFor({ ...record, '强度': settled['强度'] }),
-          }
-        })
-        .sort((a, b) => b['强度'] - a['强度'])
-        .slice(0, 300),
-      experiences: experiences
-        .slice()
-        // 启用（常驻）的排最前面；取消启用就自动掉回原队伍。
-        .sort(
-          (a, b) =>
-            (b['常驻'] ? 1 : 0) - (a['常驻'] ? 1 : 0) ||
-            Number(b['用到'] || 0) - Number(a['用到'] || 0) ||
-            String(a['名']).localeCompare(String(b['名'])),
-        )
-        .map((exp) => ({
-          '名': exp['名'],
-          '分类': exp['分类'],
-          '常驻': exp['常驻'],
-          '用到': exp['用到'],
-          '最后用': exp['最后用'],
-          '触发': exp['触发'],
-        })),
-    }
-  }
-
-  ctx.effect(() => {
-    const disposers = []
-    disposers.push(
-      ctx.webServer.register({
-        kind: 'exact',
-        path: '/benwo/state',
-        handler: async (req, res) => {
-          const rejection = ctx.connection.requestRejection({ headers: req.headers })
-          if (rejection) {
-            sendJson(res, rejection, { error: 'unauthorized' })
-            return
-          }
-          try {
-            await refresh(lastQuery)
-            sendJson(res, 200, await stateOf())
-          } catch (error) {
-            dbg('state fail ' + String(error))
-            sendJson(res, 500, { error: String(error && error.message ? error.message : error) })
-          }
-        },
-      }),
-    )
-    disposers.push(
-      ctx.webServer.register({
-        kind: 'exact',
-        path: '/benwo/action',
-        handler: async (req, res) => {
-          const rejection = ctx.connection.requestRejection({ headers: req.headers })
-          if (rejection) {
-            sendJson(res, rejection, { error: 'unauthorized' })
-            return
-          }
-          try {
-            const body = await readJson(req)
-            /**
-             * 面板上的动作落在「你正在看的那个人」身上，不是「当前在场的那个」。
-             * 看 Yuki 的记忆就该读 Yuki 的正文，别拿小蓝的糊弄。
-             */
-            const panelCore = async () => {
-              try {
-                const presence = await readPresence(baseDir)
-                const who = String(body.persona || presence.selected || '').trim()
-                const target = who ? presence.personas[who] : ''
-                return target ? layout(target) : L
-              } catch {
-                return L
-              }
-            }
-            if (body.action === 'settle') {
-              const P = await panelCore()
-              const { records } = await readAllRecords(P)
-              const out = settleAll(records, new Date())
-              for (const record of out.records) await writeRecord(P, record)
-              // 面板上按的「结算一下」也得把 lastSettle 推进，不然那个字段还是假的。
-              const prevState = await readState(P).catch(() => ({}))
-              await writeState(P, { ...prevState, lastSettle: new Date().toISOString() })
-              await refresh(lastQuery)
-              sendJson(res, 200, { ok: true, text: `结算了 ${out.records.length} 条，动了 ${out.touched} 条` })
-              return
-            }
-            if (body.action === 'chain') {
-              const out = await verifyChain(await panelCore())
-              sendJson(res, 200, { ok: out.ok, text: out.ok ? '链是好的' : `断在第 ${out.brokenAt} 截：${out.reason}` })
-              return
-            }
-            if (body.action === 'backup') {
-              const coreBase = path.dirname(L.root)
-              const out = await backupAll({
-                coreBase,
-                presenceFile: presencePath(baseDir),
-                backupBase: path.join(path.dirname(coreBase), '备份'),
-                homeFiles: [ownerFile],
-              })
-              sendJson(res, 200, {
-                ok: true,
-                text:
-                  `备份好了：${out.target}（${out.files} 个文件，${humanSize(out.bytes)}）` +
-                  (out.carried && out.carried.length ? ` 家那一层带了：${out.carried.join('、')}` : ''),
-              })
-              return
-            }
-            if (body.action === 'loadbackup') {
-              const picked = String(body.backup || '').trim()
-              if (!picked) {
-                sendJson(res, 200, { ok: false, text: '先给咱一个备份目录' })
-                return
-              }
-              const coreBase = path.dirname(L.root)
-              // 备份结构是 <stamp>/核/<人格名>；也允许直接指到某一层核目录。
-              const inner = path.join(picked, '核')
-              const rootDir = (await fs.stat(inner).then((s) => s.isDirectory()).catch(() => false)) ? inner : picked
-              const names = []
-              try {
-                for (const entry of await fs.readdir(rootDir, { withFileTypes: true })) {
-                  if (!entry.isDirectory()) continue
-                  const has = await fs
-                    .stat(path.join(rootDir, entry.name, '人格', '底子.md'))
-                    .then(() => true)
-                    .catch(() => false)
-                  if (has) names.push(entry.name)
-                }
-              } catch (error) {
-                dbg('读备份内容失败 ' + error.message)
-              }
-              if (!names.length) {
-                sendJson(res, 200, { ok: false, text: '这个目录里没找到人格核（要有 人格/底子.md）' })
-                return
-              }
-              // 备份载入 = 还原：把备份内容覆盖到「这个人格现在住的地方」。
-              // 不挪登记路径、不生「xxx-载入」分身（2026-11-11 夜，主人试出来的问题）。
-              // 覆盖前先把当前核整份留一份，落在 备份/还原前-<时间>，出事能退。
-              const stamp = dayOf(new Date()).replace(/-/g, '') + '-' + String(Date.now()).slice(-4)
-              const safetyBase = path.join(path.dirname(coreBase), '备份', '还原前-' + stamp)
-              let presence = await readPresence(baseDir)
-              const done = []
-              const failed = []
-              for (const name of names) {
-                const src = path.join(rootDir, name)
-                const dest = presence.personas[name] || path.join(coreBase, name)
-                try {
-                  const destExists = await fs.stat(dest).then((s) => s.isDirectory()).catch(() => false)
-                  if (destExists) {
-                    await fs.cp(dest, path.join(safetyBase, name), { recursive: true })
-                  }
-                  await fs.mkdir(dest, { recursive: true })
-                  await fs.cp(src, dest, { recursive: true, force: true })
-                  if (!presence.personas[name]) {
-                    const reg = registerPersona(presence, name, dest, false)
-                    if (reg.ok) presence = reg.presence
-                  }
-                  done.push(name)
-                } catch (error) {
-                  failed.push(name + '（' + error.message + '）')
-                }
-              }
-              await writePresence(baseDir, presence)
-              await refresh(lastQuery)
-              const kept = await fs.stat(safetyBase).then(() => true).catch(() => false)
-              sendJson(res, 200, {
-                ok: failed.length === 0,
-                text:
-                  (done.length ? `覆盖还原好了：${done.join('、')}。` : '一个都没还原成。') +
-                  (kept ? ` 还原前的核留在 ${safetyBase}。` : '') +
-                  (failed.length ? ` 没成：${failed.join('；')}` : ''),
-              })
-              return
-            }
-            if (body.action === 'move') {
-              const coreBase = path.dirname(L.root)
-              const out = await moveAll({
-                coreBase,
-                presenceFile: presencePath(baseDir),
-                destination: String(body.path || ''),
-                readPresence: () => readPresence(baseDir),
-                writePresence: (next) => writePresence(baseDir, next),
-              })
-              if (!out.ok) {
-                sendJson(res, 200, { ok: false, text: out.reason })
-                return
-              }
-              globalView = layout(path.join(out.target, path.basename(L.root)))
-              await refresh(lastQuery)
-              sendJson(res, 200, { ok: true, text: `搬到 ${out.target} 了（${out.files} 个文件）。在场登记已跟着改。` })
-              return
-            }
-            if (body.action === 'open') {
-              // 2026-11-11 夜：默认打开「核的上层」——放着所有人格的那个文件夹，
-              // 一眼看得见 小蓝 / 雪奈 / 千奈 / Yuki。路径要转反斜杠，不然 explorer 会退回「文档」。
-              const dir = String(body.path || path.dirname(L.root)).replace(/\//g, '\\')
-              execFile('explorer.exe', [dir], () => {})
-              sendJson(res, 200, { ok: true, text: '打开了：' + dir })
-              return
-            }
-            if (body.action === 'self') {
-              const name = String(body.file || '')
-              const P = await panelCore()
-              const dir = String(body.where || '') === '自述' ? P.self : P.diary
-              const text = await fs.readFile(path.join(dir, name), 'utf8').catch(() => '')
-              sendJson(res, 200, { ok: Boolean(text), text: text || '没有这一篇。' })
-              return
-            }
-            if (body.action === 'record') {
-              const P = await panelCore()
-              const { records } = await readAllRecords(P)
-              const hit = records.find((record) => record.id === body.id)
-              if (!hit) {
-                sendJson(res, 200, { ok: false, text: '没找到这条记忆。' })
-                return
-              }
-              // 面板展示：detail 已经由 splitWhy 剥掉「看见了什么：」那层壳，
-              // 只剩「为什么值得记：」这一个标签——两条分工的东西，加一次就够。
-              const shown = splitWhy(hit.body)
-              const text = shown.why ? `${shown.detail}\n\n为什么值得记：${shown.why}` : shown.detail
-              sendJson(res, 200, { ok: true, text, name: hit['名'], kind: hit['类型'] })
-              return
-            }
-            if (body.action === 'pin' || body.action === 'unpin') {
-              const P = await panelCore()
-              const { list } = await readAllExperience(P)
-              const exp = list.find((item) => item['名'] === body.name)
-              if (!exp) {
-                sendJson(res, 200, { ok: false, text: '没找到这条经验。' })
-                return
-              }
-              await setPinned(exp, body.action === 'pin')
-              pinnedHint = []
-              await refresh(lastQuery)
-              sendJson(res, 200, { ok: true, text: body.action === 'pin' ? `「${exp['名']}」改成常驻。` : `「${exp['名']}」取消常驻。` })
-              return
-            }
-            if (body.action === 'register') {
-              const name = String(body.persona || '').trim()
-              const target = String(body.root || '').trim()
-              if (!name || !target) {
-                sendJson(res, 200, { ok: false, text: '名字和核路径都要填。' })
-                return
-              }
-              const foundation = String(body.foundation || '').trim()
-              const had = await fs
-                .stat(layout(target).foundation)
-                .then(() => true)
-                .catch(() => false)
-              // 新家先立起来。给了人设就照人设写底子，没给就用模板。
-              await initCore(target, foundation ? { foundation: foundation + '\n' } : {})
-              const presenceNow = await readPresence(baseDir)
-              const out = registerPersona(presenceNow, name, target, true)
-              if (!out.ok) {
-                sendJson(res, 200, { ok: false, text: '没登记成：' + out.reason })
-                return
-              }
-              await writePresence(baseDir, out.presence)
-              await refresh(lastQuery)
-              dbg('register persona ' + name)
-              sendJson(res, 200, {
-                ok: true,
-                text:
-                  `建好了：${name} 住在 ${target}` +
-                  (had
-                    ? '。那个文件夹原来就有底子，没覆盖你写的。'
-                    : foundation
-                      ? '。人设照你写的存进底子了，下一轮就能用。'
-                      : '。用的是模板底子，想改就点她然后「编辑底子」。'),
-              })
-              return
-            }
-            if (body.action === 'persona-delete') {
-              // 「离别」。两道确认：先确认一次，再亲手打名字。
-              // 默认先在 备份\离别\ 留一份后手；勾了「彻底删掉」才真的不留。
-              const name = String(body.persona || '').trim()
-              const typed = String(body.confirm || '').trim()
-              const hard = Boolean(body.hard)
-              const presenceNow = await readPresence(baseDir)
-              const target = presenceNow.personas[name]
-              if (!target) {
-                sendJson(res, 200, { ok: false, text: `没有「${name}」这个人格。` })
-                return
-              }
-              if (typed !== name) {
-                sendJson(res, 200, { ok: false, text: '名字打得不一样，没动。' })
-                return
-              }
-              if (Object.keys(presenceNow.personas).length <= 1) {
-                sendJson(res, 200, { ok: false, text: '只剩她一个了。核里总得有人。' })
-                return
-              }
-              if (active && normPath(currentPersona) === normPath(name)) {
-                sendJson(res, 200, {
-                  ok: false,
-                  text: `「${name}」正在这个窗口里。先去人格页换成别人（或结束启用），再离别。`,
-                })
-                return
-              }
-              let kept = ''
-              try {
-                if (!hard) {
-                  const farewellBase = path.join(path.dirname(path.dirname(L.root)), '备份', '离别')
-                  await fs.mkdir(farewellBase, { recursive: true })
-                  kept = path.join(farewellBase, `${name}-${Date.now()}`)
-                  await fs.cp(target, kept, { recursive: true })
-                }
-                await fs.rm(target, { recursive: true, force: true })
-              } catch (error) {
-                sendJson(res, 200, { ok: false, text: '删的时候出错了：' + error.message })
-                return
-              }
-              const personas = { ...presenceNow.personas }
-              delete personas[name]
-              const workspaces = {}
-              for (const [ws, who] of Object.entries(presenceNow.workspaces || {})) {
-                if (who !== name) workspaces[ws] = who
-              }
-              const remaining = Object.keys(personas)
-              const selected = presenceNow.selected === name ? remaining[0] || '' : presenceNow.selected
-              await writePresence(baseDir, { ...presenceNow, personas, workspaces, selected })
-              pinnedHint = []
-              await refresh(lastQuery)
-              dbg('persona-delete ' + name + (hard ? ' (彻底)' : ' (留了一份)'))
-              sendJson(res, 200, {
-                ok: true,
-                text:
-                  `离别了：${name}。文件夹已经删掉，登记也摘了。` +
-                  (hard ? '没留后手——你选的。' : `后手留在 ${kept}，确认不要了就去删掉那个文件夹。`),
-              })
-              return
-            }
-            if (body.action === 'claim' || body.action === 'release') {
-              const presence = await readPresence(baseDir)
-              const cwd = String(body.path || currentCwd || '')
-              if (!cwd) {
-                sendJson(res, 200, { ok: false, text: '还不知道是哪个工作区——先在这里说一句话，再点一次。' })
-                return
-              }
-              if (body.action === 'claim') {
-                const out = claim(presence, cwd, String(body.persona || presence.selected || ''))
-                if (!out.ok) {
-                  sendJson(res, 200, { ok: false, text: out.reason })
-                  return
-                }
-                try {
-                  await ensureCore(out.root)
-                } catch (error) {
-                  sendJson(res, 200, { ok: false, text: '核读不了：' + error.message })
-                  return
-                }
-                await writePresence(baseDir, out.presence)
-                // 只有「就是这个窗口」才当场变成在场；别的工作区登记着，下次打开才生效。
-                if (normPath(cwd) !== normPath(currentCwd)) {
-                  sendJson(res, 200, {
-                    ok: true,
-                    text: `「${path.basename(cwd)}」登记好了：用「${out.persona}」。那个窗口下次打开时才生效。`,
-                  })
-                  return
-                }
-                globalView = layout(out.root)
-                active = true
-                currentPersona = out.persona
-                await refresh(lastQuery)
-                sendJson(res, 200, { ok: true, text: `「${path.basename(cwd)}」启用了「${out.persona}」。` })
-                return
-              }
-              const out = release(presence, cwd)
-              if (!out.ok) {
-                sendJson(res, 200, { ok: false, text: '这个工作区本来就没启用。' })
-                return
-              }
-              await writePresence(baseDir, out.presence)
-              if (normPath(cwd) !== normPath(currentCwd)) {
-                sendJson(res, 200, {
-                  ok: true,
-                  text: `「${path.basename(cwd)}」结束启用了。那个窗口下次打开就不带人格了。`,
-                })
-                return
-              }
-              active = false
-              currentPersona = ''
-              personaCache = ''
-              memoryCache = ''
-              sendJson(res, 200, { ok: true, text: `「${path.basename(cwd)}」结束启用了，现在是个普通窗口。` })
-              return
-            }
-            if (body.action === 'privacy') {
-              const cwd = String(body.path || currentCwd || '')
-              if (!cwd) {
-                sendJson(res, 200, { ok: false, text: '还不知道是哪个工作区。' })
-                return
-              }
-              let flags = {}
-              try {
-                flags = JSON.parse(await fs.readFile(privacyFile, 'utf8')) || {}
-              } catch {}
-              const key = normPath(cwd)
-              if (body.on) flags[key] = true
-              else delete flags[key]
-              await fs.mkdir(baseDir, { recursive: true })
-              await fs.writeFile(privacyFile, JSON.stringify(flags, null, 2) + '\n', 'utf8')
-              privateNow = Boolean(flags[key])
-              sendJson(res, 200, {
-                ok: true,
-                text: body.on
-                  ? `「${path.basename(cwd)}」开了隐私模式：这段日子只说给彼此听，不写记忆；想留痕就写自述。`
-                  : `「${path.basename(cwd)}」隐私模式关了，记忆照常写。`,
-              })
-              return
-            }
-            if (body.action === 'select') {
-              const presence = await readPresence(baseDir)
-              const who = String(body.persona || '')
-              if (!presence.personas[who]) {
-                sendJson(res, 200, { ok: false, text: '没有这个人格。' })
-                return
-              }
-              await writePresence(baseDir, { ...presence, selected: who })
-              sendJson(res, 200, { ok: true, text: `全局选中人格：${who}` })
-              return
-            }
-            if (body.action === 'owner') {
-              const text = String(body.text || '')
-              if (text.length > 4000) {
-                sendJson(res, 200, { ok: false, text: '太长了，掐到 4000 字以内。' })
-                return
-              }
-              await fs.mkdir(baseDir, { recursive: true })
-              await fs.writeFile(ownerFile, text.trim() ? text.trim() + '\n' : '', 'utf8')
-              await refresh(lastQuery)
-              sendJson(res, 200, { ok: true, text: text.trim() ? '用户档案存好了，下一轮就带上。' : '清空了。' })
-              return
-            }
-            if (body.action === 'persona-write') {
-              // 主人改底子用的。小蓝自己改不了底子（工具只给可改层），但造她的人可以。
-              const text = String(body.text || '')
-              if (!text.trim()) {
-                sendJson(res, 200, { ok: false, text: '空的就别存了——底子是她的骨头。' })
-                return
-              }
-              if (text.length > 200000) {
-                sendJson(res, 200, { ok: false, text: '太长了，掐到 20 万字以内。' })
-                return
-              }
-              const P = await panelCore()
-              const backup = P.foundation + '.bak-' + Date.now()
-              await fs.copyFile(P.foundation, backup).catch(() => {})
-              // 只留最新一份（2026-11-20）。
-              await pruneBackups(P.persona, /^底子\.md\.bak-\d+$/, path.basename(backup))
-              await fs.writeFile(P.foundation, text, 'utf8')
-              await refresh()
-              dbg('persona-write 底子 ' + String(body.persona || ''))
-              sendJson(res, 200, {
-                ok: true,
-                text: `底子保存好了（${text.length} 字）。旧版收在 ${path.basename(backup)}，下一轮注入就用新的。`,
-              })
-              return
-            }
-            if (body.action === 'skill-save') {
-              const name = String(body.name || '').trim()
-              if (!name) {
-                sendJson(res, 200, { ok: false, text: '技能总得有个名字。' })
-                return
-              }
-              const bodyText = String(body.body || '').trim()
-              if (!bodyText) {
-                sendJson(res, 200, { ok: false, text: '正文还空着。' })
-                return
-              }
-              const category = String(body.category || '未分类').trim() || '未分类'
-              const triggers = String(body.triggers || '')
-                .split(/[,，、\s]+/)
-                .map((item) => item.trim())
-                .filter(Boolean)
-              const P = await panelCore()
-              const original = String(body.originalName || '').trim()
-              const saved = await saveExperience(P, {
-                '名': name,
-                '分类': category,
-                '触发': triggers,
-                body: bodyText,
-                '来源': ['面板:' + dayOf(new Date())],
-              })
-              // 改过名字或换过分类：旧文件要挪走，不然工坊里会出现两条同名。
-              if (original) {
-                const { list } = await readAllExperience(P)
-                const old = list.filter((exp) => exp['名'] === original)
-                for (const exp of old) {
-                  if (exp.file && saved && exp.file !== saved.file) {
-                    await fs.rm(exp.file, { force: true })
-                  }
-                }
-              }
-              await refresh(lastQuery)
-              sendJson(res, 200, { ok: true, text: `「${name}」存进工坊了（分类：${category}）。` })
-              return
-            }
-            if (body.action === 'skill-read') {
-              const P = await panelCore()
-              const { list } = await readAllExperience(P)
-              const hit = list.filter((exp) => exp['名'] === String(body.name || ''))[0]
-              if (!hit) {
-                sendJson(res, 200, { ok: false, text: '没找到这条技能。' })
-                return
-              }
-              sendJson(res, 200, {
-                ok: true,
-                text: String(hit.body || ''),
-                name: hit['名'],
-                category: hit['分类'],
-                triggers: hit['触发'] || [],
-              })
-              return
-            }
-            if (body.action === 'skill-delete') {
-              const P = await panelCore()
-              const { list } = await readAllExperience(P)
-              const hit = list.filter((exp) => exp['名'] === String(body.name || ''))[0]
-              if (!hit || !hit.file) {
-                sendJson(res, 200, { ok: false, text: '没找到这条技能。' })
-                return
-              }
-              await fs.rm(hit.file, { force: true })
-              await refresh(lastQuery)
-              sendJson(res, 200, { ok: true, text: `「${hit['名']}」删掉了。` })
-              return
-            }
-            if (body.action === 'mkdir') {              const name = String(body.name || '').trim()
-              if (!name) {
-                sendJson(res, 200, { ok: false, text: '分类要有个名字。' })
-                return
-              }
-              if (/[\\/:*?"<>|]/.test(name) || name.startsWith('.')) {
-                sendJson(res, 200, { ok: false, text: '名字里别带 \\ / : * ? " < > | 和开头的点。' })
-                return
-              }
-              const dir = path.join((await panelCore()).exp, name)
-              if (await fs.stat(dir).then(() => true).catch(() => false)) {
-                sendJson(res, 200, { ok: false, text: `分类「${name}」已经有了。` })
-                return
-              }
-              await fs.mkdir(dir, { recursive: true })
-              await refresh(lastQuery)
-              sendJson(res, 200, { ok: true, text: `建好分类「${name}」。` })
-              return
-            }
-            sendJson(res, 400, { ok: false, text: '不认识的 action' })
-          } catch (error) {
-            dbg('action fail ' + String(error))
-            sendJson(res, 500, { ok: false, text: String(error && error.message ? error.message : error) })
-          }
-        },
-      }),
-    )
-    return () => {
-      for (const dispose of disposers) {
-        try {
-          if (typeof dispose === 'function') dispose()
-        } catch {}
-      }
-    }
+  const { listPages, stateOf } = createPanelState({
+    baseDir,
+    ownerFile,
+    privacyFile,
+    getL: () => L,
+    getActive: () => active,
+    getCurrentPersona: () => currentPersona,
+    getCurrentTurn: () => currentTurn,
+    getCurrentCwd: () => currentCwd,
+    getPrivateNow: () => privateNow,
+    getMemoryCache: () => memoryCache,
+    dbg,
   })
+
+  installPanelRoutes(ctx, {
+    sendJson,
+    readJson,
+    refresh,
+    getLastQuery: () => lastQuery,
+    stateOf,
+    getL: () => L,
+    getActive: () => active,
+    getCurrentPersona: () => currentPersona,
+    getCurrentCwd: () => currentCwd,
+    setActive: (value) => {
+      active = value
+    },
+    setCurrentPersona: (value) => {
+      currentPersona = value
+    },
+    setPrivateNow: (value) => {
+      privateNow = value
+    },
+    setGlobalView: (value) => {
+      globalView = value
+    },
+    clearCaches: () => {
+      personaCache = ''
+      memoryCache = ''
+    },
+    clearPinned: () => {
+      pinnedHint = []
+    },
+    dbg,
+    baseDir,
+    privacyFile,
+    ownerFile,
+  })
+
 
   dbg('registered ' + tools.length + ' tools, root=' + root)
 }

@@ -14,15 +14,15 @@ import { sourceKindOf, needsTag } from './source.js'
  * 总盘（2026-11-10 夜上调：650 → 950）。
  *
  * 为什么涨：昨晚加了【自我认识】150 和【上次】120，可总盘没动——于是每轮都在砍，
- * 实测每次注入都「还有 4 条没放下」，而且砍的正是今天和【相关记忆】。
+ * 实测每次注入都「还有 4 条没放下」，而且砍的正是今天和【长期记忆】。
  * 现在按「能看见什么」定量：认识 150 + 上次 100 + 今天 300 + 浮上 400 = 950。
  *
  * 记忆以后涨到几百条，**不要指望靠涨这个数解决**：条数恒定（浮上恒 6 条），
  * 靠的是挑得准（别名、时间分层、索引），不是塞得多。
  *
  * 2026-11-12：1050 → 1150。原因不是「想塞更多」，是 8 条名额实际装不下——
- * 认识多、今天多时，统一裁剪总从【相关记忆】尾巴丢，「名额 8」成了名义 8。
- * 多出的 100 字给【相关记忆】兜底，让它能真装到 8 条。
+ * 认识多、今天多时，统一裁剪总从【长期记忆】尾巴丢，「名额 8」成了名义 8。
+ * 多出的 100 字给【长期记忆】兜底，让它能真装到 8 条。
  */
 export const BUDGET_TOTAL = 2200
 /**
@@ -47,13 +47,13 @@ export const BUDGET_TOTAL = 2200
  */
 export const BUDGET_TODAY = 540
 /**
- * 【相关记忆】的块内预算。
+ * 【长期记忆】的块内预算。
  *
  * 2026-11-12：400 → 480。实测 8 条名额时 400 字只装得下 5 条——
  * 名额 8 是名义 8，字数把它卡住了。8 条 × 平均 60 字 = 480，刚好坐满。
  */
 /**
- * 【相关记忆】的块内预算。
+ * 【长期记忆】的块内预算。
  *
  * 2026-11-12：400 → 480。实测 8 条名额时 400 字只装得下 5 条。
  * 2026-11-22：480 → 650。条数定回 10（主人 2026-11-12 拍板的那个数，不是 8），
@@ -93,7 +93,7 @@ export const SELF_MIN = 1
  *
  * 配额原话：「事件≤1、要求≥2、脾性≥1、其余自由抢」。
  * 「预期」属于「其余」——靠强度和相关性抢位置，不单独留座。
- * 以前它单独占一段【未来想做】、每轮固定带一条；现在并回【相关记忆】，
+ * 以前它单独占一段【未来想做】、每轮固定带一条；现在并回【长期记忆】，
  * 该浮的时候自然浮，不该浮的时候不占地方。
  */
 export const WISH_MIN = 0
@@ -143,7 +143,7 @@ export const KNOWLEDGE_LOW = 0.5
 
 const HEAD_TODAY = '【今天记录】'
 const HEAD_LAST = '【上次】'
-const HEAD_FLOATING = '【相关记忆】'
+const HEAD_FLOATING = '【长期记忆】'
 const HEAD_PINNED = '【经验】'
 /** 刻意叫「自我认识」而不是「认识」：换 API 之后模型也要一眼看懂这是什么。 */
 const HEAD_KNOWLEDGE = '【自我认识】'
@@ -152,7 +152,7 @@ const HEAD_KNOWLEDGE = '【自我认识】'
  * 计划 = 有日期的待办，做完就从这儿下去；它单独一行、带日期，最醒目。
  *
  * 预期（「未来想做」）2026-11-22 起不再单独成段——主人说它本来就是相关记忆里的内容，
- * 现在它在【相关记忆】占一个保底名额（WISH_MIN），跟同一套预算走。
+ * 现在它在【长期记忆】占一个保底名额（WISH_MIN），跟同一套预算走。
  */
 const HEAD_DOING = '【要办的事】'
 const HEAD_OWNER = '【用户印象】'
@@ -598,7 +598,7 @@ export function buildMemoryBlock({ today = [], records = [], now = new Date(), p
    * 计划只带最近的一条。它很小、带日期，单独一行最醒目，不会被裁剪顺序丢掉。
    *
    * 「预期 / 未来想做」2026-11-22 起不再单独成段——主人说它本来就是相关记忆里的东西。
-   * 现在它在【相关记忆】里占一个保底名额（WISH_MIN），跟着同一套预算走。
+   * 现在它在【长期记忆】里占一个保底名额（WISH_MIN），跟着同一套预算走。
    */
   const planLines = (Array.isArray(plans) ? plans : [])
     .map((r) => String((r && r['名']) || '').trim())
@@ -653,7 +653,7 @@ export function buildMemoryBlock({ today = [], records = [], now = new Date(), p
     if (floatLines.length > 0) {
       const lines = floatLines.slice()
       // 凭什么挑的这几条（2026-11-20）：不是黑盒，说得出来。
-      if (reasonLine) lines.push('（凭：' + clipped(reasonLine, 54) + '）')
+      if (reasonLine) lines.push('（' + clipped(reasonLine, 54) + '）')
       if (cautionLine) lines.push('（' + clipped(cautionLine, 70) + '）')
       put(HEAD_FLOATING, lines.join('\n'))
     } else if (cautionLine) {

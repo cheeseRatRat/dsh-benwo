@@ -621,6 +621,17 @@ export async function readToday(L, day) {
  * 结构化读「今天」。有 .jsonl 就用它；老文件没有就退回解析 .md。
  * 退回时类型/重要度是空——那不丢信息，因为老文件本来就没存过。
  */
+/**
+ * 从一行今天流水里取时刻（2026-12-03）。
+ *
+ * readToday 返回的是「HH:MM 正文」这种字符串，不是对象；
+ * 以前在提示里写 `lastOne.hhmm`，取到 undefined，于是明明有六条也说「今天一条都还没有」。
+ */
+export function clockOf(line) {
+  const m = String(line || '').match(/^(\d{1,2}:\d{2})/)
+  return m ? m[1] : ''
+}
+
 export async function readTodayEntries(L, day) {
   const sidecar = path.join(L.today, `${day}.jsonl`)
   try {

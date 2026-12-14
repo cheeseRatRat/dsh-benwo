@@ -20,6 +20,7 @@ import {
   looksSecret,
   dayOf,
   CORE_MISSING,
+  clockOf,
 } from '../src/core/store.js'
 
 let passed = 0
@@ -234,5 +235,12 @@ await check('文件头有 BOM 也读得出来', async () => {
 })
 
 await fs.rm(root, { recursive: true, force: true })
+
+await check('今天流水取时刻：拿到的是字符串也要取出来', () => {
+  assert.equal(clockOf('02:49 写了一条，带正文'), '02:49')
+  assert.equal(clockOf('9:05 短格式'), '9:05')
+  assert.equal(clockOf('没有时刻的一行'), '')
+})
+
 console.log(`\n磁盘层测试：${passed} 通过，${failed} 失败`)
 if (failed > 0) process.exit(1)

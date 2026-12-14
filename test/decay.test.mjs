@@ -188,14 +188,26 @@ check('没被判过的记录，state 照旧按强度算（别把正常路径也�
 })
 
 // ---- 措辞
-check('清晰给正文', () => {
-  const text = phraseFor(base({ '强度': 60 }))
+check('清晰给「名」当标题', () => {
+  // 2026-12-15：注入只摆标题，标题优先用「名」
+  assert.equal(phraseFor(base({ '强度': 60 })), '修根不打补丁')
+})
+check('没写名时才用正文第一行', () => {
+  const text = phraseFor(base({ '强度': 60, '名': '' }))
   assert.ok(text.startsWith('主人说过'))
   assert.ok(!text.includes('模糊'))
 })
+// 2026-12-15：标题前面不再重复日期（日期已经印在行尾）。
+check('标题行开头的日期去掉', () => {
+  const text = phraseFor(base({ '强度': 60, '名': '', body: '2026-11-11 夜，她说「你先把标题写好」。\n\n为什么值得记：测试。' }))
+  assert.ok(!text.startsWith('2026'), text)
+  assert.ok(text.startsWith('她说'), text)
+  const plain = phraseFor(base({ '强度': 60, '名': '', body: '主人说过一句话。\n\n为什么值得记：测试。' }))
+  assert.ok(plain.startsWith('主人说过'), plain)
+})
 check('清楚只给上半句', () => {
   const long = '这是一条相当长的记忆正文，长到超过三十个字，用来测试清楚档会不会被截断而且截得干净。\n\n为什么值得记：测试。'
-  const text = phraseFor(base({ '强度': 30, body: long }))
+  const text = phraseFor(base({ '强度': 30, '名': '', body: long }))
   assert.ok(text.endsWith('…'), text)
   assert.ok(text.length <= 31)
 })
@@ -219,14 +231,14 @@ check('没名就从正文截', () => {
 // 写记忆时正文第一行习惯写「看见了什么：…」，那是给自己看的标签。
 // 注入里曾经原样带出来：「看见了什么：主人说，小蓝的构成是…」——白占地方，还像半句话。
 check('清晰档不露出「看见了什么：」这层壳', () => {
-  const text = phraseFor(base({ '强度': 60, body: '看见了什么：主人说，小蓝是记忆构成的。\n\n为什么值得记：这是定义。' }))
+  const text = phraseFor(base({ '强度': 60, '名': '', body: '看见了什么：主人说，小蓝是记忆构成的。\n\n为什么值得记：这是定义。' }))
   assert.ok(!text.includes('看见了什么'), text)
   assert.ok(text.startsWith('主人说'), text)
 })
 
 check('清楚档也不露', () => {
   const body = '看见了什么：' + '主人说了一句相当长的话，长到超过三十个字会被截断，但壳不能留在前面。' + '\n\n为什么值得记：测试。'
-  const text = phraseFor(base({ '强度': 30, body }))
+  const text = phraseFor(base({ '强度': 30, '名': '', body }))
   assert.ok(!text.includes('看见了什么'), text)
   assert.ok(text.startsWith('主人说'), text)
 })

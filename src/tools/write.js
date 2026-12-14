@@ -21,7 +21,11 @@ export function writeTool(deps) {
     resetTurns,
     newId,
     readAllRecords,
+    readTodayEntries,
     readToday,
+    readState,
+    writeState,
+    appendObservation,
     writeRecord,
     appendToday,
     findSimilar,
@@ -43,7 +47,7 @@ export function writeTool(deps) {
   return     {
       name: 'benwo_write',
       description:
-        '写一条记忆。三样必写：名（≤20 字）、当时看见了什么、为什么值得记（单起一行）。正文直接写事，别加「看见了什么：」前缀。事件/事实/约定/愿望/要求/计划/预期：重要度 ≥3 直接进长期；脾性要独立提到 ≥2 次、跨 ≥2 天才升；不够就先落「今天」。写完回一份「最像的几条」——同一件事别铺第二条，换就填 supersede。',
+        '写一条记忆。三样必写：名（≤20 字，要写成注入里一眼认得出的标题，别用日期或「关于…」开头）、当时看见了什么、为什么值得记（单起一行）。正文直接写事，别加「看见了什么：」前缀，第一行也不要拿日期开头（日期行尾会印）。事件/事实/约定/愿望/要求/计划/预期：重要度 ≥3 直接进长期；脾性要独立提到 ≥2 次、跨 ≥2 天才升；不够就先落「今天」。写完回一份「最像的几条」——同一件事别铺第二条，换就填 supersede。',
       parameters: {
         type: 'object',
         properties: {

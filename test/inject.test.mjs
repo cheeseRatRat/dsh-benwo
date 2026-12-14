@@ -129,11 +129,11 @@ check('没有今天也没有旧的：只剩「今天是哪天」这一行', () =
 })
 check('空的时候不硬凑', () => {
   const out = buildMemoryBlock({ today: ['今天只发生了一件小事。'], records: [] })
-  assert.ok(!out.text.includes('【相关记忆】'), '想不起来就别放这个标题')
+  assert.ok(!out.text.includes('【长期记忆】'), '想不起来就别放这个标题')
 })
 check('两段标题都在时顺序对', () => {
   const out = buildMemoryBlock({ today: ['今天有一件事。'], records: [rec({ '强度': 60 })] })
-  assert.ok(out.text.indexOf('【今天记录】') < out.text.indexOf('【相关记忆】'))
+  assert.ok(out.text.indexOf('【今天记录】') < out.text.indexOf('【长期记忆】'))
 })
 check('经验只露一行名字，不占正文', () => {
   const out = buildMemoryBlock({ today: ['今天有一件事。'], records: [], experience: '怎么对账' })
@@ -188,7 +188,7 @@ check('工坊单独一段，不和记忆混在一起', () => {
   // 2026-12-03 起第一行是「现在：日期（周X）」，工坊段仍排在各记忆段之前。
   assert.match(out.text.split('\n')[0], /^今天 \d{4}-\d{2}-\d{2}/, out.text.slice(0, 20))
   assert.ok(out.text.includes('【经验】'), '工坊段不见了')
-  const cut = out.text.indexOf('【相关记忆】')
+  const cut = out.text.indexOf('【长期记忆】')
   const pinnedPart = cut === -1 ? out.text : out.text.slice(0, cut)
   assert.ok(out.text.indexOf('【经验】') < (cut === -1 ? out.text.length : cut), '工坊段该排在相关记忆前面')
   assert.ok(pinnedPart.includes('工坊正文在这儿'), '正文该在工坊段里')

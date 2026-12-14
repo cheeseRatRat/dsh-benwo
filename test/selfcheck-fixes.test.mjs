@@ -53,7 +53,9 @@ await check('工具里结算完会推进 lastSettle', async () => {
 })
 
 await check('面板上按「结算一下」也会推进 lastSettle', async () => {
-  const panel = src.slice(src.indexOf("body.action === 'settle'"))
+  // 2026-12-15：面板路由搬到 src/web/routes.js
+  const routes = fs.readFileSync(path.join(repo, 'src', 'web', 'routes.js'), 'utf8')
+  const panel = routes.slice(routes.indexOf("body.action === 'settle'"))
   assert.match(panel.slice(0, 900), /lastSettle:\s*new Date\(\)\.toISOString\(\)/, '面板这条路也不能漏')
 })
 

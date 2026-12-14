@@ -64,11 +64,6 @@ function fakeHost(cwd) {
         return disposer
       },
     },
-    connection: {
-      requestRejection() {
-        return null
-      },
-    },
     workingDirectory: {
       async ensure() {
         return cwd
@@ -188,6 +183,45 @@ await check('benwo_write 能落一条', async () => {
   })
   assert.ok(out.text.includes('今天') || out.text.includes('记进'), out.text)
 })
+
+// 2026-12-15：写时带 corrected 会自动落一条观察——拆工具后依赖没递进去，
+// 这个 try/catch 把 ReferenceError 静静吞了。以后它再死，这里会喊。
+await check('benwo_write 带 corrected 会落一条观察', async () => {
+  await byName.benwo_write.execute({
+    name: '起飞前检查·纠正',
+    kind: '事件',
+    body: '写记忆时标记了被纠正。\n\n为什么值得记：测试自动观察这条路还通着。',
+    source: 'preflight',
+    corrected: true,
+  })
+  const ledger = await fs.readFile(path.join(L.status, 'ledger.jsonl'), 'utf8').catch(() => '')
+  assert.ok(ledger.includes('被纠正'), '没落进观察账本：' + ledger.slice(-200))
+})
+
+// 2026-12-15：DSH 0.3 删了 connection.requestRejection，面板路由改成 auth: 'required'。
+await check('两条面板路由都走 new auth', () => {
+  for (const p of ['/benwo/state', '/benwo/action']) {
+    const route = captured.routes.find((r) => r.path === p)
+    assert.ok(route, '没注册 ' + p)
+    assert.equal(route.auth, 'required', p + ' 没写 auth: required')
+  }
+})
+
+// 2026-12-15：拆工具时几个依赖没递进去、被 try/catch 吞了。这里各调一下真入口。
+await check('benwo_persona 的 observe 能落账', async () => {
+  const out = await byName.benwo_persona.execute({
+    action: 'observe',
+    direction: 'up',
+    scene: '干活',
+    note: '起飞前检查：观察落账',
+  })
+  assert.ok(out.text.includes('观察') || out.text.includes('记下'), out.text)
+})
+
+await check('benwo_recall 能查', async () => {
+  const out = await byName.benwo_recall.execute({ query: '起飞前检查' })
+  assert.ok(typeof out.text === 'string' && out.text.includes('起飞前检查'), out.text)
+})
 await check('面板状态接口能取到数', async () => {
   const route = captured.routes.find((r) => r.path === '/benwo/state')
   let payload = ''
@@ -211,6 +245,33 @@ await check('面板状态接口能取到数', async () => {
   assert.equal(mine.selected, true)
   assert.equal(typeof data.owner, 'string')
 })
+await check('面板动作接口能应答', async () => {
+  // 2026-12-15：路由搬到 src/web/routes.js 后，动作那条也得真走一遍。
+  const route = captured.routes.find((r) => r.path === '/benwo/action')
+  let payload = ''
+  const res = {
+    setHeader() {},
+    end(text) {
+      payload = text
+    },
+  }
+  const raw = JSON.stringify({ action: 'record', id: 'no-such-id' })
+  const listeners = {}
+  const req = {
+    headers: {},
+    on(event, fn) {
+      listeners[event] = fn
+      return this
+    },
+  }
+  const promise = route.handler(req, res)
+  listeners.data(Buffer.from(raw))
+  listeners.end()
+  await promise
+  const data = JSON.parse(payload)
+  assert.equal(data.ok, false, '不存在的记录应该回 ok:false')
+})
+
 await check('解除认领之后又回到不在场', async () => {
   const out = await byName.benwo_presence.execute({ action: 'release' })
   assert.ok(out.text.includes('解除'), out.text)

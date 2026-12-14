@@ -88,7 +88,9 @@ export function buildReflection(records = [], now = new Date()) {
     .sort((a, b) => (Number(b['重要度']) || 0) - (Number(a['重要度']) || 0))
     .slice(0, REFLECT_TOP)
   if (batch.length === 0) return { text: '', evidence: [] }
-  const day = new Date(now).toISOString().slice(0, 10)
+  // 2026-12-15：以前用 UTC 日期，凌晨整理会写成「昨天」——文件却是今天的。按本地日期写。
+  const nowDate = new Date(now)
+  const day = new Date(nowDate.getTime() - nowDate.getTimezoneOffset() * 60000).toISOString().slice(0, 10)
   const names = batch.map((r) => r['名'] || '（无名）')
   const ids = batch.map((r) => r.id)
   const line = batch

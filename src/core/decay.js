@@ -201,6 +201,11 @@ function firstLine(record) {
   )
     .replace(/\s+/g, ' ')
     .replace(/^看见了什么[：:]\s*/, '')
+    /**
+     * 标题行前面的日期去掉（2026-12-15，阿渝提的）：日期已经印在行尾的「· 月.日」上，
+     * 正文再以「2026-11-11 夜，她说…」开头，等于同一行写两遍日期，还把真正的话挤出 30 字。
+     */
+    .replace(/^\d{4}[-/年]\d{1,2}[-/月]\d{1,2}日?\s*(?:凌晨|早上|上午|中午|下午|晚上|夜里|深夜|白天|傍晚|夜|晚|早|午)?\s*[，,·、:：]?\s*/, '')
 }
 
 /** 短名：优先「名」，没有就截正文。淡到后面只靠这一个名字活下来。 */
@@ -218,6 +223,12 @@ export function phraseFor(record) {
   const max = NAME_MAX[tier]
   if (!max) return ''
   if (tier === '清晰' || tier === '清楚') {
+    /**
+     * 2026-12-15：注入里只摆「名」当标题——正文第一行「2026-11-11 夜，她说……」又长又难认。
+     * 没写名（老记忆）才退而用正文第一行。
+     */
+    const title = String(record['名'] || '').trim()
+    if (title) return title.length > max ? title.slice(0, max) + '…' : title
     const full = firstLine(record)
     return full.length > max ? full.slice(0, max) + '…' : full
   }

@@ -240,7 +240,7 @@ await check('问到才把用户档案带上，排在相关记忆前面', () => {
   assert.ok(block.text.includes('【用户印象】'), block.text)
   assert.ok(block.text.includes('2001.5.7'), block.text)
   const idxOwner = block.text.indexOf('【用户印象】')
-  const idxFloat = block.text.indexOf('【相关记忆】')
+  const idxFloat = block.text.indexOf('【长期记忆】')
   // 2026-11-20：换成「慢变量在前」。缓存按前缀命中，用户印象排后面等于每轮白算。
   assert.ok(idxOwner < idxFloat, '用户印象是慢变量，该排在相关记忆前面')
 })

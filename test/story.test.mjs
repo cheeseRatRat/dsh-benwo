@@ -168,7 +168,8 @@ await check('心情：记一次、读得到、没变不重复写', async () => {
 })
 
 await check('心情：只进【状态】，而且平静时不占字', async () => {
-  const line = moodLine(await readMood(L))
+  // 心情会按时间变淡，测试要固定「当时」那一刻，不然过几天就自己淡没了
+  const line = moodLine(await readMood(L), new Date('2026-12-03T02:00:00+08:00'))
   assert.ok(line.includes('黏人'), line)
   const calm = moodLine({ now: { mood: '平静', intensity: 0.3, why: '' } })
   assert.equal(calm, '')
